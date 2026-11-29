@@ -1,116 +1,59 @@
-// Tracks the current beat, beatmix and volumne when changed
-// On app startup it will load the last played beat at the last played position
+// Keeps the playback state on device so it comes back on launch. The
+// playback service writes it, BackgroundAudioProvider restores it.
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:liberated_beats/config/helpers.dart';
-import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/models/store_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class PlayStateStore {
-  static const _playStateKey = 'librebeats_play_state';
+  static const playStateKey = 'librebeats_play_state_v2';
+  static const defaultVolume = 0.25;
 
   static PlayStateStore? _playStoreInstance;
 
-  PlayState? _playState;
+  PlayStateStore._(this.saved, this.volume);
 
-  PlayStateStore._internal();
+  /// What the last session left behind, read once at startup. Null when
+  /// there is nothing to restore or the saved record was unreadable.
+  final PlayStateRecord? saved;
 
-  Beat? _lastPlayedBeat;
-  Beat? get lastPlayedBeat => _lastPlayedBeat;
+  /// The last volume the user set, kept even when nothing was playing.
+  double volume;
 
-  List<Beat?> _lastKnowQueue = [];
-  List<Beat?> get lastKnowQueue => _lastKnowQueue;
-
-  BeatMix? _lastPlayedBeatMix;
-  BeatMix? get lastPlayedBeatMix => _lastPlayedBeatMix;
-
-  Duration? _lastPlayedBeatElapsedDuration;
-  Duration? get lastPlayedBeatElapsedDuration =>
-      _lastPlayedBeatElapsedDuration ?? Duration.zero;
-
-  double? _lastKnowVolume = 0.25;
-  double? get lastKnowVolume => _lastKnowVolume;
-
-  Future<void> _load() async {
+  /// Reads the saved record. A record that does not parse is cleared and
+  /// ignored, a storage error is left to propagate.
+  @visibleForTesting
+  static Future<PlayStateStore> load() async {
     final pref = SharedPreferencesAsync();
 
-    final hasKey = await pref.containsKey(_playStateKey);
+    final raw = await pref.getString(playStateKey);
+    if (raw == null) return PlayStateStore._(null, defaultVolume);
 
-    if (!hasKey) {
-      // Nothing has been saved / first launch
-      _playState = PlayState(
-          currentPlayingBeat: null,
-          currentDuration: Duration.zero,
-          currentBeatMix: null,
-          currentQueue: [],
-          currentVolume: _lastKnowVolume);
-      return;
-    }
-
-    final rawState = jsonDecode(await pref.getString(_playStateKey) ?? "")
-        as Map<String, dynamic>;
-
-    _playState = playStateFromJson(rawState);
-
-    if (_playState != null && _playState!.currentPlayingBeat != null) {
-      _lastPlayedBeat = _playState!.currentPlayingBeat;
-      _lastPlayedBeatElapsedDuration = _playState!.currentDuration;
-      _lastKnowQueue = _playState!.currentQueue;
-      _lastPlayedBeatMix = _playState!.currentBeatMix;
-      _lastKnowVolume = _playState!.currentVolume;
-    } else {
-      _playState = PlayState(
-          currentPlayingBeat: null,
-          currentDuration: Duration.zero,
-          currentBeatMix: null,
-          currentQueue: [],
-          currentVolume: _lastKnowVolume);
+    try {
+      final record =
+          playStateRecordFromJson(jsonDecode(raw) as Map<String, dynamic>);
+      return PlayStateStore._(record, record.volume);
+    } catch (e) {
+      PrintLog('Ignoring unreadable play state: $e');
+      await pref.remove(playStateKey);
+      return PlayStateStore._(null, defaultVolume);
     }
   }
 
-  Future<void> updateElapsed(Duration newElapsed, {bool force = false}) async {
-    _lastPlayedBeatElapsedDuration = newElapsed;
-
-    if (force) {
-      PrintLog("Saving elapsed time: $newElapsed");
-      await _updateStore(_lastPlayedBeat, _lastPlayedBeatElapsedDuration,
-          _lastKnowQueue, _lastKnowVolume, _lastPlayedBeatMix);
-      return;
-    }
-  }
-
-  Future<void> updateVolume(double newVolume) async {
-    _lastKnowVolume = newVolume;
-
-    await _updateStore(_lastPlayedBeat, _lastPlayedBeatElapsedDuration,
-        _lastKnowQueue, _lastKnowVolume, _lastPlayedBeatMix);
-  }
-
-  Future<void> setLastPlayedBeatAndBeatMix(Beat? beat,
-      Duration? elapsedDuration, List<Beat?> queue, BeatMix? beatMix) async {
-    _lastPlayedBeat = beat;
-    _lastKnowQueue = queue;
-    _lastPlayedBeatElapsedDuration = elapsedDuration;
-    _lastPlayedBeatMix = beatMix;
-
-    await _updateStore(beat, elapsedDuration, queue, _lastKnowVolume, beatMix);
-  }
-
-  Future<void> _updateStore(Beat? beat, Duration? elapsedDuration,
-      List<Beat?> queue, double? volume, BeatMix? beatMix) async {
-    _playState!.currentPlayingBeat = beat;
-    _playState!.currentDuration = elapsedDuration ?? Duration.zero;
-    _playState!.currentBeatMix = beatMix;
-    _playState!.currentQueue = queue;
-    _playState!.currentVolume = _lastKnowVolume;
-
+  Future<void> save(PlayStateRecord record) async {
+    volume = record.volume;
     final pref = SharedPreferencesAsync();
+    await pref.setString(
+        playStateKey, jsonEncode(playStateRecordToJson(record)));
+  }
 
-    final playState = playStateToJson(_playState);
-
-    await pref.setString(_playStateKey, jsonEncode(playState));
+  /// Forgets the saved queue, for when nothing is left to play.
+  Future<void> clear() async {
+    final pref = SharedPreferencesAsync();
+    await pref.remove(playStateKey);
   }
 
   static Future<PlayStateStore> instance() async {
@@ -118,9 +61,7 @@ class PlayStateStore {
       return _playStoreInstance!;
     }
 
-    _playStoreInstance = PlayStateStore._internal();
-
-    await _playStoreInstance!._load();
+    _playStoreInstance = await load();
 
     return _playStoreInstance!;
   }

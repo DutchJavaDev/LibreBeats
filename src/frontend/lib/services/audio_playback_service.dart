@@ -8,12 +8,22 @@ import 'package:liberated_beats/config/helpers.dart';
 import 'package:liberated_beats/data/history_store.dart';
 import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
+import 'package:liberated_beats/models/store_models.dart';
 import 'package:liberated_beats/services/play_threshold_counter.dart';
+import 'package:liberated_beats/services/queue_removal.dart';
 
 /// http(s) stays a network url, anything else is a file on disk. Uri.parse
 /// on a plain path would mangle it (a windows drive letter becomes a scheme).
 Uri mediaUri(String url) =>
     url.startsWith('http') ? Uri.parse(url) : Uri.file(url);
+
+/// A shuffle order seeded with the saved walk, so the first load plays the
+/// queue in the order it was left. Later shuffles are ordinary reshuffles.
+class _SavedShuffleOrder extends DefaultShuffleOrder {
+  _SavedShuffleOrder(List<int> order) {
+    indices.addAll(order);
+  }
+}
 
 class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
   final audioPlayer = AudioPlayer();
@@ -63,6 +73,7 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
       _isPlaying = playing;
       final beat = _currentBeat;
       if (beat != null) _updateProgress?.call(_progress, beat);
+      _savePlayState();
     });
 
     // Playback has ended. Advancing through the queue and repeat one/all are
@@ -74,6 +85,7 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
         if (_sleepEndOfTrack) _clearSleep();
         await audioPlayer.pause();
         await audioPlayer.seek(Duration.zero);
+        _savePlayState();
       }
     });
 
@@ -228,7 +240,13 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
 
   final List<MediaItem> beatMediaItems = [];
   final List<UriAudioSource> beatAudioSources = [];
-  late PlayStateStore _playStateStore;
+
+  // set once the store has loaded, saves before that are dropped
+  PlayStateStore? _playStateStore;
+  double _volume = PlayStateStore.defaultVolume;
+  bool _restoringPlayState = false;
+  DateTime _lastPlayStateSave = DateTime.fromMillisecondsSinceEpoch(0);
+  static const _playStateSaveInterval = Duration(seconds: 5);
 
   // the queue in player order, playable beats only. _currentBeatMix.beats
   // keeps the unplayable ones so its indices do not line up with the player
@@ -269,6 +287,7 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
     _progress = 0;
     _playCounter.reset();
     _recordRecent(beat);
+    _savePlayState();
     return true;
   }
 
@@ -310,10 +329,8 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
     final loadId = ++_loadSeq;
     _loadingSource = true;
     try {
-      await audioPlayer.setAudioSources(beatAudioSources,
-          preload: true,
-          initialIndex: initialIndex,
-          shuffleOrder: DefaultShuffleOrder());
+      await loadPlayerQueue(
+          beatAudioSources, initialIndex, DefaultShuffleOrder());
     } catch (e) {
       PrintLog('Failed to load mix "${mix.title}": $e');
       if (loadId == _loadSeq) _currentBeatMix = null;
@@ -331,7 +348,198 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
     _progress = 0;
     _playCounter.reset();
     _recordRecent(startBeat);
+    _savePlayState();
     return true;
+  }
+
+  /// The one place a queue reaches the player. The restore passes the saved
+  /// shuffle and repeat so they apply before anything can play; both stay
+  /// paused. Tests override this, the headless player can not load.
+  Future<void> loadPlayerQueue(
+      List<UriAudioSource> sources, int initialIndex, ShuffleOrder shuffleOrder,
+      {bool? shuffle, LoopMode? repeat}) async {
+    if (repeat != null) await audioPlayer.setLoopMode(repeat);
+    if (shuffle != null) await audioPlayer.setShuffleModeEnabled(shuffle);
+    await audioPlayer.setAudioSources(sources,
+        preload: true, initialIndex: initialIndex, shuffleOrder: shuffleOrder);
+  }
+
+  /// Brings back the state [saved] describes, paused: the queue, the current
+  /// track and its position. Only tracks that can play now are queued:
+  /// downloads always, streams only when [streamingAvailable]. If the current
+  /// track can not play, the next playable one in the saved order is used.
+  /// Returns false when nothing could be restored, and then nothing is saved
+  /// so the record survives for the next launch.
+  Future<bool> restorePlayState(PlayStateRecord? saved,
+      {required bool streamingAvailable}) async {
+    if (saved == null) return false;
+    // the user already started something, do not replace it
+    if (_currentBeat != null || _loadingSource) return false;
+
+    _restoringPlayState = true;
+    try {
+      var streaming = streamingAvailable;
+      // a dead server fails the stream load, the second pass is downloads only
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final playable = [
+          for (final beat in saved.queue)
+            if (_playableNow(beat, streaming)) beat
+        ];
+        final start = _firstPlayableFrom(saved, playable);
+        if (start == null) return false;
+        if (await _loadRestored(saved, playable, start)) return true;
+        streaming = false;
+      }
+      return false;
+    } finally {
+      _restoringPlayState = false;
+      _savePlayState();
+    }
+  }
+
+  bool _playableNow(Beat beat, bool streaming) =>
+      localSourceResolver?.call(beat) != null || (streaming && beat.isPlayable);
+
+  Beat? _firstPlayableFrom(PlayStateRecord saved, List<Beat> playable) {
+    final byKey = {for (final beat in playable) beat.key: beat};
+    final current = byKey[saved.beat.key];
+    if (current != null) return current;
+
+    for (var i = saved.index < 0 ? 0 : saved.index + 1;
+        i < saved.order.length;
+        i++) {
+      final beat = byKey[saved.order[i]];
+      if (beat != null) return beat;
+    }
+    return null;
+  }
+
+  Future<bool> _loadRestored(
+      PlayStateRecord saved, List<Beat> playable, Beat start) async {
+    final sources = [for (final beat in playable) _createSourceUri(beat)];
+    final initialIndex = playable.indexWhere((b) => b.key == start.key);
+
+    beatMediaItems
+      ..clear()
+      ..addAll([for (final beat in playable) _createMediaItem(beat)]);
+    beatAudioSources
+      ..clear()
+      ..addAll(sources);
+    queueBeats
+      ..clear()
+      ..addAll(playable);
+
+    final loadId = ++_loadSeq;
+    _loadingSource = true;
+    try {
+      await loadPlayerQueue(sources, initialIndex, _shuffleOrderFor(saved),
+          shuffle: saved.shuffle, repeat: saved.repeat);
+    } catch (e) {
+      PrintLog('Failed to restore "${start.title}": $e');
+      return false;
+    } finally {
+      if (loadId == _loadSeq) _loadingSource = false;
+    }
+    if (loadId != _loadSeq) return false;
+
+    _currentBeatMix = saved.kind == QueueKind.single
+        ? null
+        : BeatMix(
+            id: saved.queueId,
+            sourceId: saved.queueSourceId,
+            title: saved.queueTitle,
+            thumbnailUrl: '',
+            trackCount: playable.length,
+            beats: playable);
+
+    // a record saved at the very end would seek past the track, start over
+    final resumeAt = start.key != saved.beat.key ||
+            (start.duration > Duration.zero && saved.position >= start.duration)
+        ? Duration.zero
+        : saved.position;
+
+    mediaItem.add(_createMediaItem(start));
+    _beatKey = start.key;
+    _currentBeat = start;
+    _progress = start.duration > Duration.zero
+        ? (resumeAt.inMilliseconds / start.duration.inMilliseconds)
+            .clamp(0.0, 1.0)
+        : 0.0;
+    _playCounter.reset(positionMs: resumeAt.inMilliseconds);
+    _updateProgress?.call(_progress, start);
+
+    if (resumeAt > Duration.zero) await setSeek(resumeAt);
+    return true;
+  }
+
+  ShuffleOrder _shuffleOrderFor(PlayStateRecord saved) {
+    if (!saved.shuffle) return DefaultShuffleOrder();
+
+    final position = {
+      for (var i = 0; i < queueBeats.length; i++) queueBeats[i].key: i
+    };
+    final seen = <int>{};
+    final indices = <int>[];
+    for (final key in saved.order) {
+      final i = position[key];
+      if (i != null && seen.add(i)) indices.add(i);
+    }
+    // a saved order that misses a track must not leave it out of the walk
+    for (var i = 0; i < queueBeats.length; i++) {
+      if (seen.add(i)) indices.add(i);
+    }
+    return _SavedShuffleOrder(indices);
+  }
+
+  QueueKind _queueKind(BeatMix? mix) {
+    if (mix == null) return QueueKind.single;
+    if (mix.sourceId == shuffleAllSourceId) return QueueKind.shuffleAll;
+    if (mix.sourceId == likedSourceId) return QueueKind.liked;
+    return QueueKind.mix;
+  }
+
+  PlayStateRecord _snapshot(Beat beat) {
+    final queue = List<Beat>.of(queueBeats);
+    final sequence = shuffleEnabled
+        ? shuffleIndices
+        : [for (var i = 0; i < queue.length; i++) i];
+    final order = [
+      for (final i in sequence)
+        if (i < queue.length) queue[i].key
+    ];
+    final mix = _currentBeatMix;
+
+    return PlayStateRecord(
+      beat: beat,
+      position: audioPlayer.position,
+      kind: _queueKind(mix),
+      queueSourceId: mix?.sourceId ?? '',
+      queueId: mix?.id ?? 0,
+      queueTitle: mix?.title ?? '',
+      queue: queue,
+      order: order,
+      index: order.indexOf(beat.key).clamp(0, order.length),
+      shuffle: shuffleEnabled,
+      repeat: audioPlayer.loopMode,
+      volume: _volume,
+    );
+  }
+
+  // Called on every change that matters across a restart. Dropped while a
+  // load is in flight (the lists are half built) and during the restore,
+  // which would otherwise overwrite the record it is reading. With nothing
+  // loaded the volume waits for the next track save, so a failed restore
+  // never replaces the saved queue.
+  void _savePlayState() {
+    final store = _playStateStore;
+    final beat = _currentBeat;
+    if (store == null || beat == null) return;
+    if (_loadingSource || _restoringPlayState) return;
+
+    _lastPlayStateSave = DateTime.now();
+    unawaited(store
+        .save(_snapshot(beat))
+        .catchError((Object e) => PrintLog('Saving play state failed: $e')));
   }
 
   Future<bool> togglePlay() async {
@@ -360,7 +568,6 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
       unawaited(audioPlayer.play());
     }
 
-    _playStateStore.updateElapsed(audioPlayer.position, force: true);
     return !playing;
   }
 
@@ -403,15 +610,20 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
       // queueBeats.clear();
       // queueBeats.addAll(_temp);
     }
+    _savePlayState();
   }
 
   void setLoopMode(LoopMode mode) async {
     await audioPlayer.setLoopMode(mode);
+    _savePlayState();
   }
+
+  LoopMode get repeatMode => audioPlayer.loopMode;
 
   void setVolume(double volume) async {
     await audioPlayer.setVolume(volume);
-    _playStateStore.updateVolume(volume);
+    _volume = volume;
+    _savePlayState();
   }
 
   void setUpdateProgressCallback(VoidCallbackUpdateProgress updateProgress) {
@@ -429,6 +641,13 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
   void updateProgress(Duration position) async {
     final beat = _currentBeat;
     if (beat == null) return;
+
+    // a kill mid-track must not lose more than a few seconds of position
+    if (audioPlayer.playing &&
+        DateTime.now().difference(_lastPlayStateSave) >=
+            _playStateSaveInterval) {
+      _savePlayState();
+    }
 
     // the player's decoded duration when known, catalog metadata while loading
     final totalMs =
@@ -456,13 +675,11 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     if (!audioPlayer.playing) await togglePlay();
-    _playStateStore.updateElapsed(audioPlayer.position, force: true);
   }
 
   @override
   Future<void> pause() async {
     if (audioPlayer.playing) await togglePlay();
-    _playStateStore.updateElapsed(audioPlayer.position, force: true);
   }
 
   @override
@@ -473,7 +690,7 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
     // let audio_service tear down the notification / foreground service
     await super.stop();
 
-    _playStateStore.updateElapsed(audioPlayer.position, force: true);
+    _savePlayState();
   }
 
   @override
@@ -484,7 +701,7 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
 
   Future<void> setSeek(Duration position) async {
     await audioPlayer.seek(position < Duration.zero ? Duration.zero : position);
-    _playStateStore.updateElapsed(audioPlayer.position, force: true);
+    _savePlayState();
   }
 
   @override
@@ -519,6 +736,55 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
     _setMediaItemForBeat();
   }
 
+  /// Drops every copy of a hidden song from the loaded queue. When it is the
+  /// track playing, playback moves on to the next one in play order, or
+  /// pauses on the first remaining track when nothing follows. An emptied
+  /// queue stops and clears. Unhiding never adds the song back here.
+  Future<void> removeFromQueue(String beatKey) async {
+    final plan = QueueRemoval.plan(
+      keys: [for (final beat in queueBeats) beat.key],
+      order: shuffleEnabled
+          ? shuffleIndices
+          : [for (var i = 0; i < queueBeats.length; i++) i],
+      current: audioPlayer.currentIndex,
+      repeatAll: audioPlayer.loopMode == LoopMode.all,
+      hiddenKey: beatKey,
+    );
+    if (plan == null) return;
+
+    final moveTo = plan.moveTo;
+    if (plan.emptied) {
+      await audioPlayer.stop();
+    } else if (moveTo != null) {
+      if (plan.pause) await audioPlayer.pause();
+      await audioPlayer.seek(Duration.zero, index: moveTo);
+      _setCurrentBeat();
+      _setMediaItemForBeat();
+    }
+
+    for (final i in plan.removeAt.reversed) {
+      await audioPlayer.removeAudioSourceAt(i);
+      beatMediaItems.removeAt(i);
+      beatAudioSources.removeAt(i);
+      queueBeats.removeAt(i);
+    }
+
+    if (plan.emptied) {
+      _currentBeat = null;
+      _beatKey = '';
+      _currentBeatMix = null;
+      _progress = 0;
+      mediaItem.add(null);
+      final store = _playStateStore;
+      if (store != null) {
+        unawaited(store.clear().catchError(
+            (Object e) => PrintLog('Clearing play state failed: $e')));
+      }
+    } else {
+      _savePlayState();
+    }
+  }
+
   void _setCurrentBeat() {
     // acting on a mid-load event would flash the wrong row as playing and
     // record a history entry for a track that never played
@@ -541,6 +807,7 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
       _progress = 0;
       _playCounter.reset();
       _recordRecent(currentBeat);
+      _savePlayState();
       _updateProgress?.call(_progress, currentBeat);
     }
   }
@@ -606,11 +873,13 @@ class AudioPlaybackService extends BaseAudioHandler with SeekHandler {
   // Reload the persisted history on startup. Anything already played before
   // the load finished stays on top of the restored entries.
   Future<void> _restoreRecents() async {
-    _playStateStore = await PlayStateStore.instance();
+    final store = await PlayStateStore.instance();
+    _playStateStore = store;
+    _volume = store.volume;
 
-    if (_playStateStore.lastKnowVolume! > 0) {
-      PrintLog('Restoring volume to: ${_playStateStore.lastKnowVolume}');
-      await audioPlayer.setVolume(_playStateStore.lastKnowVolume!);
+    if (_volume > 0) {
+      PrintLog('Restoring volume to: $_volume');
+      await audioPlayer.setVolume(_volume);
     }
 
     final stored = await _historyStore.load();

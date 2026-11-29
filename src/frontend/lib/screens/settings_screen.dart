@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
+import 'package:liberated_beats/providers/listening_summary_provider.dart';
 import 'package:liberated_beats/providers/theme_provider.dart';
 import 'package:liberated_beats/theme/lb_tokens.dart';
+import 'package:liberated_beats/widgets/daily_goal_sheet.dart';
 import 'package:liberated_beats/widgets/lb_brand.dart';
 import 'package:provider/provider.dart';
 
 import '../widgets/servers_section.dart';
+import 'disliked_screen.dart';
 
 // same trick as the search screen, keeps the title pinned while scrolling
 class _SettingsHeaderDelegate extends SliverPersistentHeaderDelegate {
@@ -33,11 +36,52 @@ class _SettingsHeaderDelegate extends SliverPersistentHeaderDelegate {
   }
 }
 
+/// Settings tab. The disliked manager is a body swap instead of a pushed
+/// route, a route would cover the mini player docked in the app shell.
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key, this.active = true});
+
+  /// False while another layer owns system back (another tab is selected or
+  /// a playlist is open). The IndexedStack keeps this screen mounted anyway.
+  final bool active;
+
+  // mb below 1gb, gb above
+  static String formatBytes(int bytes) => _SettingsList.formatBytes(bytes);
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool _showDisliked = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final handlesBack = widget.active && _showDisliked;
+    // system back returns to the settings list before leaving the tab
+    return PopScope(
+      canPop: !handlesBack,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && handlesBack) setState(() => _showDisliked = false);
+      },
+      child: _showDisliked
+          ? DislikedScreen(
+              onBack: () => setState(() => _showDisliked = false),
+            )
+          : _SettingsList(
+              onOpenDisliked: () => setState(() => _showDisliked = true),
+            ),
+    );
+  }
+}
+
 /// Only holds settings that actually do something: appearance, server
 /// management, offline storage and about. The remaining prototype cards
 /// (audio, notifications, ...) come back once their features exist.
-class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key});
+class _SettingsList extends StatelessWidget {
+  const _SettingsList({required this.onOpenDisliked});
+
+  final VoidCallback onOpenDisliked;
 
   // mb below 1gb, gb above
   static String formatBytes(int bytes) {
@@ -72,18 +116,13 @@ class SettingsScreen extends StatelessWidget {
     final messenger = ScaffoldMessenger.of(context);
     final error = Theme.of(context).colorScheme.error;
     final size = formatBytes(likedProvider.offlineBytes);
-    final beats = likedProvider.count;
-    final mixes = likedProvider.mixCount;
-    final what = [
-      if (beats > 0) '$beats liked ${beats == 1 ? 'beat' : 'beats'}',
-      if (mixes > 0) '$mixes ${mixes == 1 ? 'playlist' : 'playlists'}',
-    ].join(' and ');
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Delete $size?'),
-        content: Text('Removes $what and their downloads from this device. '
+        content: const Text('Removes the downloaded files from this device. '
+            'Your likes and playlists stay and stream again. '
             'This cannot be undone.'),
         actions: [
           TextButton(
@@ -102,7 +141,7 @@ class SettingsScreen extends StatelessWidget {
 
     await likedProvider.clearAll();
     messenger.showSnackBar(SnackBar(
-      content: Text('Cleared $what, freed $size'),
+      content: Text('Cleared downloads, freed $size'),
     ));
   }
 
@@ -167,6 +206,7 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final likedProvider = context.watch<LikedProvider>();
     final themeController = context.watch<ThemeController>();
+    final listening = context.watch<ListeningSummaryProvider>();
     final theme = Theme.of(context);
     final topInset = MediaQuery.of(context).padding.top;
     final total = likedProvider.totalTrackCount;
@@ -217,6 +257,39 @@ class SettingsScreen extends StatelessWidget {
         // Servers.
         const SliverToBoxAdapter(child: SectionHeader('Servers')),
         const SliverToBoxAdapter(child: ServersSection()),
+        // Listening: the daily goal behind the home header ring.
+        const SliverToBoxAdapter(child: SectionHeader('Listening')),
+        SliverToBoxAdapter(
+          child: _card(
+            ListTile(
+              onTap: () => showDailyGoalSheet(
+                  context, context.read<ListeningSummaryProvider>()),
+              leading: _iconBox(context, Icons.flag_outlined),
+              title: const Text('Daily goal'),
+              subtitle: Text(listening.goalOn
+                  ? '${listening.goalMinutes} minutes'
+                  : 'Off'),
+              trailing: Icon(Icons.chevron_right,
+                  size: 16, color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ),
+        // Songs hidden everywhere in the app.
+        const SliverToBoxAdapter(child: SectionHeader('Songs')),
+        SliverToBoxAdapter(
+          child: _card(
+            ListTile(
+              onTap: onOpenDisliked,
+              leading: _iconBox(context, Icons.thumb_down_outlined),
+              title: const Text('Disliked songs'),
+              subtitle: Text(likedProvider.dislikeCount == 0
+                  ? 'None hidden'
+                  : '${likedProvider.dislikeCount} hidden'),
+              trailing: Icon(Icons.chevron_right,
+                  size: 16, color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ),
         // Storage.
         const SliverToBoxAdapter(child: SectionHeader('Storage')),
         SliverToBoxAdapter(
@@ -242,10 +315,8 @@ class SettingsScreen extends StatelessWidget {
                   subtitle: !likedProvider.supportsDownloads
                       ? const Padding(
                           padding: EdgeInsets.only(top: 2),
-                          child:
-                              Text("downloads need AAC audio, the servers ship "
-                                  "opus which iOS can't decode, likes stay "
-                                  "streaming bookmarks here"),
+                          child: Text("offline downloads are available on "
+                              "Android, likes stay streaming bookmarks here"),
                         )
                       : total == 0
                           ? const Padding(
@@ -269,7 +340,7 @@ class SettingsScreen extends StatelessWidget {
                               ],
                             ),
                 ),
-                if (total > 0) ...[
+                if (likedProvider.totalDownloadedCount > 0) ...[
                   const Divider(indent: 70),
                   ListTile(
                     onTap: () => _confirmClearDownloads(context),
@@ -277,9 +348,11 @@ class SettingsScreen extends StatelessWidget {
                         background:
                             theme.extension<LbTokens>()!.dangerContainer,
                         color: theme.colorScheme.error),
-                    title: Text('Clear liked downloads',
+                    title: Text('Clear downloads',
                         style: theme.textTheme.titleSmall!
                             .copyWith(color: theme.colorScheme.error)),
+                    subtitle: const Text(
+                        'Keeps your likes and playlists, removes files from this device'),
                   ),
                 ],
               ],

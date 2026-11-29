@@ -23,8 +23,8 @@ class LibraryScreen extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: Text('Remove ${mix.title}?'),
         content: const Text(
-            'Its downloads get deleted from this device. Songs you also '
-            'liked individually stay.'),
+            'Its files get deleted from this device. Songs you liked '
+            'individually stay.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -44,12 +44,51 @@ class LibraryScreen extends StatelessWidget {
     }
   }
 
+  // "Offline" for complete files on disk, a warning while downloads are
+  // missing, "In library" for mixes that only stream
+  Widget _mixStatus(ThemeData theme, LbTokens tokens, LikedMix mix) {
+    final scheme = theme.colorScheme;
+    if (!mix.offline) {
+      return Text('In library', style: theme.textTheme.bodySmall);
+    }
+    final Color color;
+    final IconData icon;
+    final String label;
+    if (mix.complete) {
+      color = scheme.primary;
+      icon = Icons.download_done;
+      label = 'Offline';
+    } else {
+      color = tokens.warning;
+      icon = Icons.warning_amber_rounded;
+      label = 'Offline · ${mix.downloadedCount} of ${mix.beats.length}';
+    }
+    return Row(
+      children: [
+        Icon(icon, size: 14, color: color),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall!.copyWith(color: color),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final likedProvider = context.watch<LikedProvider>();
     final theme = Theme.of(context);
     final tokens = theme.extension<LbTokens>()!;
     final topInset = MediaQuery.of(context).padding.top;
+    final likedCount = likedProvider.visibleBeats([
+      for (final record in likedProvider.liked) likedProvider.beatFor(record)
+    ]).length;
+    final shuffleAll = likedProvider.shuffleAllMix();
 
     // pull down re-checks the files and retries stuck downloads
     return RefreshIndicator(
@@ -71,40 +110,44 @@ class LibraryScreen extends StatelessWidget {
               ),
             ),
           ),
-          // Shuffle all, one queue over every downloaded mix track.
+          // Shuffle all, one queue over every track in the library's playlists.
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Row(
                 children: [
-                  GradientPillButton(
-                    label: 'Shuffle all playlists',
-                    icon: Icons.shuffle,
-                    onPressed: !likedProvider.hasDownloadedMixBeats
-                        ? null
-                        : () async {
-                            final player =
-                                context.read<BackgroundAudioProvider>();
-                            final mix = likedProvider.shuffleAllMix();
-                            final beats = mix?.beats;
-                            if (beats == null || beats.isEmpty) return;
-                            if (!player.shuffle) player.toggleShuffle();
-                            // starting on the playing beat would pause it
-                            // instead, pick around it
-                            final current = player.currentBeat?.key;
-                            final pool =
-                                beats.where((b) => b.key != current).toList();
-                            final candidates = pool.isEmpty ? beats : pool;
-                            final beat =
-                                candidates[Random().nextInt(candidates.length)];
-                            final played = await player.playBeatMix(mix!, beat);
-                            if (!played && context.mounted) {
-                              ScaffoldMessenger.of(context)
-                                  .showSnackBar(SnackBar(
-                                content: Text('${beat.title} is unavailable'),
-                              ));
-                            }
-                          },
+                  Tooltip(
+                    message: shuffleAll == null
+                        ? 'Add a playlist to your library first'
+                        : 'Shuffle every playlist in your library',
+                    child: GradientPillButton(
+                      label: 'Shuffle all playlists',
+                      icon: Icons.shuffle,
+                      onPressed: shuffleAll == null
+                          ? null
+                          : () async {
+                              final player =
+                                  context.read<BackgroundAudioProvider>();
+                              final beats = shuffleAll.beats!;
+                              if (!player.shuffle) player.toggleShuffle();
+                              // starting on the playing beat would pause it
+                              // instead, pick around it
+                              final current = player.currentBeat?.key;
+                              final pool =
+                                  beats.where((b) => b.key != current).toList();
+                              final candidates = pool.isEmpty ? beats : pool;
+                              final beat = candidates[
+                                  Random().nextInt(candidates.length)];
+                              final played =
+                                  await player.playBeatMix(shuffleAll, beat);
+                              if (!played && context.mounted) {
+                                ScaffoldMessenger.of(context)
+                                    .showSnackBar(SnackBar(
+                                  content: Text('${beat.title} is unavailable'),
+                                ));
+                              }
+                            },
+                    ),
                   ),
                 ],
               ),
@@ -116,7 +159,7 @@ class LibraryScreen extends StatelessWidget {
               onTap: () => onOpenLiked?.call(),
               leading: const LbEmblem(size: 52, showHeart: true),
               title: const Text('Liked Songs'),
-              subtitle: Text('Playlist · ${likedProvider.count} songs'),
+              subtitle: Text('Playlist · $likedCount songs'),
             ),
           ),
           // Liked beatmixes, tap plays, long press removes.
@@ -139,7 +182,7 @@ class LibraryScreen extends StatelessWidget {
                   final localArt = likedProvider.mixArtFor(mix);
                   return ListTile(
                     onTap: () =>
-                        showBeatMixDialog(context, likedProvider.mixFor(mix)),
+                        openBeatMix(context, likedProvider.mixFor(mix)),
                     onLongPress: () =>
                         _confirmRemoveMix(context, likedProvider, mix),
                     leading: ClipRRect(
@@ -164,13 +207,7 @@ class LibraryScreen extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    subtitle: mix.complete
-                        ? Text('Playlist · ${mix.beats.length} songs')
-                        : Text(
-                            'Playlist · ${mix.downloadedCount} of ${mix.beats.length} downloaded',
-                            style: theme.textTheme.bodySmall!
-                                .copyWith(color: tokens.warning),
-                          ),
+                    subtitle: _mixStatus(theme, tokens, mix),
                   );
                 },
                 childCount: likedProvider.likedMixes.length,

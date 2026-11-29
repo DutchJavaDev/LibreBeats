@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 
 import '../data/server_registry.dart';
 import '../providers/catalog_provider.dart';
+import '../providers/open_beatmix_provider.dart';
+import '../widgets/beatmix_view.dart';
 import '../widgets/lb_brand.dart';
 import '../widgets/mini_player.dart';
 import 'home_screen.dart';
@@ -59,6 +61,8 @@ class _MainScaffoldState extends State<MainScaffold>
 
   void _selectTab(int i) {
     final catalog = context.read<LibreProvider>();
+    // picking a tab leaves an open playlist, the tab's list is what shows
+    context.read<OpenBeatMixProvider>().close();
     // search tab, load the catalog (cached after the first time).
     // the watcher auto refreshes while the user stays on the page.
     catalog.setSearchVisible(i == 1);
@@ -73,61 +77,80 @@ class _MainScaffoldState extends State<MainScaffold>
 
   @override
   Widget build(BuildContext context) {
+    final openMix = context.watch<OpenBeatMixProvider>().current;
+
     final screens = [
       const HomeScreen(),
       const SearchScreen(),
       // the Liked Songs entry in the library jumps to the liked tab
       LibraryScreen(onOpenLiked: () => _selectTab(3)),
       const LikedScreen(),
-      const SettingsScreen(),
+      // only the visible layer takes system back, see SettingsScreen.active
+      SettingsScreen(active: _selectedIndex == 4 && openMix == null),
     ];
 
-    return Scaffold(
-      body: IndexedStack(
-        index: _selectedIndex,
-        children: [
-          for (var i = 0; i < screens.length; i++)
-            _visited.contains(i) ? screens[i] : const SizedBox.shrink(),
-        ],
-      ),
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const MiniPlayer(),
-          NavigationBar(
-            selectedIndex: _selectedIndex,
-            onDestinationSelected: _selectTab,
-            // the active tab gets a small gradient underline instead of the
-            // M3 pill (indicator is transparent in the theme)
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.home_outlined),
-                selectedIcon: NavUnderlineIcon(Icons.home),
-                label: 'Home',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.search),
-                selectedIcon: NavUnderlineIcon(Icons.search),
-                label: 'Search',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.library_music_outlined),
-                selectedIcon: NavUnderlineIcon(Icons.library_music),
-                label: 'Library',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.favorite_border),
-                selectedIcon: NavUnderlineIcon(Icons.favorite),
-                label: 'Liked',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: NavUnderlineIcon(Icons.settings),
-                label: 'Settings',
-              ),
-            ],
-          ),
-        ],
+    // system back closes an open playlist before the tab's own back
+    return PopScope(
+      canPop: openMix == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) context.read<OpenBeatMixProvider>().close();
+      },
+      child: Scaffold(
+        body: IndexedStack(
+          index: openMix == null ? _selectedIndex : screens.length,
+          children: [
+            for (var i = 0; i < screens.length; i++)
+              _visited.contains(i) ? screens[i] : const SizedBox.shrink(),
+            // the playlist takes the tabs' place, the bar below stays docked
+            if (openMix != null)
+              BeatMixView(
+                key: ValueKey(openMix.key),
+                beatMix: openMix,
+                onClose: () => context.read<OpenBeatMixProvider>().close(),
+              )
+            else
+              const SizedBox.shrink(),
+          ],
+        ),
+        bottomNavigationBar: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const MiniPlayer(),
+            NavigationBar(
+              selectedIndex: _selectedIndex,
+              onDestinationSelected: _selectTab,
+              // the active tab gets a small gradient underline instead of the
+              // M3 pill (indicator is transparent in the theme)
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: NavUnderlineIcon(Icons.home),
+                  label: 'Home',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.search),
+                  selectedIcon: NavUnderlineIcon(Icons.search),
+                  label: 'Search',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.library_music_outlined),
+                  selectedIcon: NavUnderlineIcon(Icons.library_music),
+                  label: 'Library',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.favorite_border),
+                  selectedIcon: NavUnderlineIcon(Icons.favorite),
+                  label: 'Liked',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: NavUnderlineIcon(Icons.settings),
+                  label: 'Settings',
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

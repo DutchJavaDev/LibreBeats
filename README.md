@@ -18,7 +18,7 @@ The project is split in three:
 - [`src/backend-self-hosted`](src/backend-self-hosted): self-hosted [Supabase](https://supabase.com/docs/guides/self-hosting/docker) plus Go services for SQL migrations and audio ingest
 - [`src/backend`](src/backend): [Supabase CLI](https://supabase.com/docs/guides/local-development) project with the same migrations and the `menu` edge function, for pushing to a running Supabase instance. The Go services don't work there, so no ingest
 
-**Current state:** the app streams real audio from one or more Supabase backends, self hosted or deployed to supabase.com from the CLI project. Search, beatmix browsing, background playback and multi-server management (QR code add in Settings, 20 minute catalog cache) all work. Songs and whole playlists can be liked, they get downloaded and play offline (Android). Home shows your last 10 played beats, the Library holds your liked playlists. On the backend a queue worker ingests YouTube URLs into Postgres and Supabase Storage. More frontend detail in [`src/frontend/README.md`](src/frontend/README.md).
+**Current state:** the app streams real audio from one or more Supabase backends, self hosted or deployed to supabase.com from the CLI project. Search, beatmix browsing, background playback and multi-server management (QR code add in Settings, 20 minute catalog cache) all work. Songs can be liked (they stream) or downloaded from their menu, and playlists can be added to the library and kept offline with one switch (Android). Home shows your listening history, a streak and a daily goal, and the Library holds your playlists. On the backend a queue worker ingests YouTube URLs into Postgres and Supabase Storage. More frontend detail in [`src/frontend/README.md`](src/frontend/README.md).
 
 ### Prerequisites
 
@@ -35,7 +35,7 @@ flowchart TD
     listener(["Listener / self-hoster<br/>streams from their own servers<br/>instead of paying a subscription"])
 
     subgraph system["LibreBeats"]
-        app["Flutter app<br/>src/frontend<br/>Home · Search · Library · Liked · Settings · player<br/>background playback, multi-server catalog (20 min cache),<br/>offline likes (Android)"]
+        app["Flutter app<br/>src/frontend<br/>Home · Search · Library · Liked · Settings · player<br/>background playback, multi-server catalog (20 min cache),<br/>downloads (Android)"]
 
         subgraph backend["Supabase backend, 1..n of these: the self-hosted stack (src/backend-self-hosted) or any instance deployed from the CLI project (src/backend)"]
             kong["API gateway (Envoy by default, Kong optional)<br/>all client traffic"]
@@ -71,7 +71,7 @@ flowchart TD
 
 1. Ingest: URLs get enqueued on `audiopipe-input`, the Go audio worker downloads them with yt-dlp, uploads to Storage and writes the catalog rows.
 2. Catalog: clients fetch `BeatMix` records (with their beats embedded) from every registered server via the `menu` edge function, merged and cached in the app.
-3. Play: the app streams straight from the catalog urls (offline cache still planned).
+3. Play: the app streams straight from the catalog urls, and plays downloaded copies when there are any (downloads are Android only for now).
 4. Personal library: user playlists and external music servers. Multiple LibreBeats servers can be added in settings with a QR scan, Navidrome/Jellyfin not started.
 
 ## Project structure
@@ -135,11 +135,11 @@ Flutter app with a dark, Spotify-like shell.
 
 | Screen | Purpose |
 |--------|---------|
-| **Home** | Greeting + horizontal history row (last 10 played, persisted) |
-| **Search** | Title search (sectioned results, match highlighted) + browse grid merging beatmixes from all registered servers |
-| **Library** | Liked Songs entry + your liked playlists, long press removes |
-| **Liked** | The liked songs with total playtime, plays as one queue, everything on disk |
-| **Settings** | Server management (add via QR scan, health grouping, remove), offline storage usage + about |
+| **Home** | Greeting, streak and daily goal, history row (persisted), On repeat and Heavy rotation from on-device play counts, server health |
+| **Search** | Title search as you type (sectioned results, match highlighted) + browse grid merging beatmixes from all registered servers |
+| **Library** | Shuffle all playlists, Liked Songs entry + your playlists, long press removes |
+| **Liked** | The liked songs with total playtime, plays as one queue, unlike with undo |
+| **Settings** | Server management (add via QR scan, health grouping, remove), daily goal, hidden songs, offline storage usage + about |
 
 Screens talk to providers, providers to the playback service and the data layer, only the data layer talks to the servers:
 
@@ -163,7 +163,7 @@ flowchart TD
 
 Every declared package is in real use by now: `provider`, `supabase_flutter`, `just_audio` + `audio_service` + `audio_session`, `cached_network_image`, `mobile_scanner`, `shared_preferences`, `google_fonts`, and since the liked feature also `sembast`, `background_downloader` and `path_provider`, see [`pubspec.yaml`](src/frontend/pubspec.yaml).
 
-Where it stands: real streaming (single beats and beatmix queues) with media notifications and background playback, playback pauses when headphones unplug or a call comes in. Servers are added via QR code in settings and persisted on device, the search grid merges every server's beatmixes and caches them for 20 minutes, Home keeps a persistent history of the last 10 plays. Songs and whole playlists can be liked, they get downloaded and keep playing offline, even after their server is removed (Android, the opus files don't play on iOS). Full details, config and the feature table live in [`src/frontend/README.md`](src/frontend/README.md).
+Where it stands: real streaming (single beats and beatmix queues) with media notifications and background playback, playback pauses when headphones unplug or a call comes in. Servers are added via QR code in settings and persisted on device, the search grid merges every server's beatmixes and caches them for 20 minutes, Home keeps a persistent history of the last 15 plays. Liking a song streams it, a download keeps the file on the device (and likes the song), and a playlist can be kept offline with one switch. Downloads keep working after their server is removed. Downloads are Android only, because the opus files don't play on iOS. Hidden songs are filtered on the device, and listening history stays on the device too. Full details, config and the feature table live in [`src/frontend/README.md`](src/frontend/README.md).
 
 ## Backend (`src/backend-self-hosted`)
 
@@ -316,7 +316,7 @@ The dart-defines hold the first-run server seed. No login ships in the app: the 
 | Catalog | Read `Beat` / `BeatMix` from Supabase | Done, menu edge function merged across servers with a 20 min cache |
 | Auth | Supabase Auth in Flutter | Wired for existing users, can't register (jet) |
 | Music servers | LibreBeats / Navidrome / Jellyfin | Multiple LibreBeats servers via QR in settings, Navidrome/Jellyfin not started |
-| Likes + offline | Download what you like, play without a server | Done for songs and playlists on Android, iOS blocked on opus playback |
+| Likes + offline | Download what you like, play without a server | Done on Android (songs, offline playlists), iOS blocked on opus playback |
 | Ingest | Queue YouTube URLs → catalog | Worker with VT + DLQ; app not connected |
 | Tests | CI + integration tests for DB/queue | Go + Flutter unit/widget tests |
 

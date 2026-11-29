@@ -128,7 +128,7 @@ void main() {
     await pumpLibrary(tester, liked);
 
     expect(find.text('Mix 1'), findsOneWidget);
-    expect(find.text('Playlist · 2 songs'), findsOneWidget);
+    expect(find.text('In library'), findsOneWidget);
 
     // cancel keeps it
     await tester.longPress(find.text('Mix 1'));
@@ -149,7 +149,7 @@ void main() {
     expect(liked.likedMixes, isEmpty);
   });
 
-  testWidgets('shuffle all pill sits dimmed until something is on disk',
+  testWidgets('shuffle all pill is inert with an empty library',
       (tester) async {
     final (temp, liked) = (await tester.runAsync(() async {
       final temp = await Directory.systemTemp.createTemp('library_shuffle');
@@ -159,20 +159,32 @@ void main() {
 
     await pumpLibrary(tester, liked);
 
-    // there, but inert while nothing is downloaded
-    // expect(find.text('Shuffle all'), findsOneWidget);
-    var pill =
+    expect(find.text('Shuffle all playlists'), findsOneWidget);
+    final pill =
         tester.widget<GradientPillButton>(find.byType(GradientPillButton));
     expect(pill.onPressed, isNull);
+    expect(
+        find.byTooltip('Add a playlist to your library first'), findsOneWidget);
+  });
 
-    await tester.runAsync(() => liked.toggleLikeMix(mixOf(1, [beat(1)])));
-    await tester.pump();
+  testWidgets('shuffle all pill is enabled for a streaming library playlist',
+      (tester) async {
+    final (temp, liked) = (await tester.runAsync(() async {
+      final temp = await Directory.systemTemp.createTemp('library_stream');
+      final liked = await makeLikedProvider(temp);
+      await liked.toggleLikeMix(mixOf(1, [beat(1)]));
+      return (temp, liked);
+    }))!;
+    addTearDown(() => temp.delete(recursive: true));
 
-    pill = tester.widget<GradientPillButton>(find.byType(GradientPillButton));
+    await pumpLibrary(tester, liked);
+
+    final pill =
+        tester.widget<GradientPillButton>(find.byType(GradientPillButton));
     expect(pill.onPressed, isNotNull);
   });
 
-  testWidgets('tapping shuffle all queues the merged downloaded tracks',
+  testWidgets('tapping shuffle all queues every library playlist shuffled',
       (tester) async {
     final (temp, liked, playback) = (await tester.runAsync(() async {
       SharedPreferences.setMockInitialValues({});
@@ -187,23 +199,25 @@ void main() {
 
     final player = BackgroundAudioProvider(playback, playstoreState!);
     await pumpLibrary(tester, liked, player: player);
-    //await tester.tap(find.text('Shuffle all'));
+
+    await tester.tap(find.text('Shuffle all playlists'));
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await tester.pump();
 
-    // final queued = playback.mixSet!;
-    // expect(queued.sourceId, shuffleAllSourceId);
-    // expect(queued.beats, hasLength(3));
-    // expect({
-    //   for (final b in queued.beats!) b.key
-    // }, {
-    //   'https://a.example.com:1',
-    //   'https://a.example.com:2',
-    //   'https://a.example.com:3',
-    // });
-    // expect(playback.startSet, isNotNull);
-    // // expect(queued.beats!.map((b) => b.key), contains(playback.startSet!.key));
-    // // and shuffle mode went on
-    // expect(player.shuffle, isTrue);
-    // expect(playback.shuffleSet, isTrue);
+    final queued = playback.mixSet!;
+    expect(queued.sourceId, shuffleAllSourceId);
+    expect(queued.beats, hasLength(3));
+    expect({
+      for (final b in queued.beats!) b.key
+    }, {
+      'https://a.example.com:1',
+      'https://a.example.com:2',
+      'https://a.example.com:3',
+    });
+    expect(playback.startSet, isNotNull);
+    expect(queued.beats!.map((b) => b.key), contains(playback.startSet!.key));
+    expect(player.shuffle, isTrue);
+    expect(playback.shuffleSet, isTrue);
   });
 }

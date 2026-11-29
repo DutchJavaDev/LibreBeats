@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:just_audio/just_audio.dart';
@@ -44,7 +45,6 @@ class _FullPlayerState extends State<FullPlayer> {
     final scheme = theme.colorScheme;
     final tokens = theme.extension<LbTokens>()!;
     final liked = likedProvider.isLiked(track.key);
-    final dimmed = scheme.onSurfaceVariant.withValues(alpha: 0.5);
 
     return DraggableScrollableSheet(
       initialChildSize: 1.0,
@@ -76,8 +76,12 @@ class _FullPlayerState extends State<FullPlayer> {
                 // scaled-up text and short screens scroll, tall ones keep
                 // the Spacer layout as-is
                 child: LayoutBuilder(builder: (context, constraints) {
-                  final artHeight =
-                      (constraints.maxHeight * 0.38).clamp(120.0, 280.0);
+                  // square art, limited by the width (minus the 24px side
+                  // padding) and by a share of the height
+                  final artSide = math.max(
+                      0.0,
+                      math.min(constraints.maxWidth - 48,
+                          constraints.maxHeight * 0.42));
                   return SingleChildScrollView(
                     controller: scrollController,
                     child: ConstrainedBox(
@@ -108,11 +112,27 @@ class _FullPlayerState extends State<FullPlayer> {
                                     onPressed: () => Navigator.pop(context),
                                   ),
                                   const Spacer(),
-                                  // no menu behind it yet, dimmed until there is
                                   IconButton(
-                                    tooltip: 'More',
-                                    icon: Icon(Icons.more_horiz, color: dimmed),
-                                    onPressed: null,
+                                    tooltip: 'More actions',
+                                    icon: const Icon(Icons.more_horiz),
+                                    onPressed: () => showBeatActionsSheet(
+                                      context,
+                                      beat: track,
+                                      canDownload: likedProvider
+                                              .supportsDownloads &&
+                                          !likedProvider
+                                              .isDownloaded(track.key) &&
+                                          downloadStateFor(
+                                                  likedProvider, track.key) !=
+                                              'pending',
+                                      onDownload: () =>
+                                          likedProvider.downloadSong(track),
+                                      liked: liked,
+                                      onLike: () =>
+                                          likedProvider.toggleLike(track),
+                                      onDislike: () => dislikeBeat(
+                                          context, likedProvider, track),
+                                    ),
                                   ),
                                 ],
                               ),
@@ -123,8 +143,9 @@ class _FullPlayerState extends State<FullPlayer> {
                                 duration: const Duration(milliseconds: 800),
                                 curve: Curves.easeOutBack,
                                 child: Container(
-                                  width: double.infinity,
-                                  height: artHeight,
+                                  key: const ValueKey('full-player-artwork'),
+                                  width: artSide,
+                                  height: artSide,
                                   alignment: Alignment.center,
                                   decoration: BoxDecoration(
                                     gradient: track.color,

@@ -23,10 +23,16 @@ Beat _playable(int id) => Beat(
 /// Records jumps instead of touching the (headless) audio player.
 class _RecordingPlayback extends AudioPlaybackService {
   final jumps = <int>[];
+  final removed = <String>[];
 
   @override
   Future<void> skipToQueueItem(int index) async {
     jumps.add(index);
+  }
+
+  @override
+  Future<void> removeFromQueue(String beatKey) async {
+    removed.add(beatKey);
   }
 }
 
@@ -97,5 +103,26 @@ void main() {
 
     expect(playback.jumps, [3]);
     expect(notified, 1);
+  });
+
+  test('the provider forwards a hidden song to the queue and notifies',
+      () async {
+    final playback = _RecordingPlayback();
+    final provider = BackgroundAudioProvider(playback, playstoreState!);
+    var notified = 0;
+    provider.addListener(() => notified++);
+
+    await provider.removeFromQueue('srv:7');
+
+    expect(playback.removed, ['srv:7']);
+    expect(notified, 1);
+  });
+
+  test('hiding a song with nothing loaded leaves the queue alone', () async {
+    final service = AudioPlaybackService();
+
+    await service.removeFromQueue('srv:1');
+
+    expect(service.queueBeats, isEmpty);
   });
 }

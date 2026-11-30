@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/listening_history_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/data/play_stats_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
@@ -72,7 +71,6 @@ void main() {
     ListeningSummaryProvider? listening,
   }) async {
     // pre-Load playstate instance
-    final playstoreState = await PlayStateStore.instance();
 
     // tall surface so every sliver section actually builds
     tester.view.physicalSize = const Size(800, 2400);
@@ -95,8 +93,7 @@ void main() {
 
     // the real service stays idle in tests: no audio platform is touched
     // until something plays, and nothing here is playable
-    final provider =
-        BackgroundAudioProvider(AudioPlaybackService(), playstoreState);
+    final provider = BackgroundAudioProvider(AudioPlaybackService());
     await tester.pumpWidget(
       MultiProvider(
         providers: [

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -108,17 +109,38 @@ class LikedProvider extends ChangeNotifier {
           if (!isDisliked(b.key)) b
       ];
 
+  final _ready = Completer<void>();
+
+  /// Completes once the records are in memory, even when loading failed, so
+  /// playback never waits on it for good.
+  Future<void> get ready => _ready.future;
+
+  /// Keys of every beat with a finished download, through a liked song or
+  /// a library mix. Memory only, no file checks: [localAudioFor] still
+  /// verifies the file at play time.
+  Set<String> downloadedKeys() => {
+        for (final b in _liked)
+          if (b.downloaded && !isDisliked(b.key)) b.key,
+        for (final m in _likedMixes)
+          for (final b in m.beats)
+            if (b.downloaded && !isDisliked(b.key)) b.key,
+      };
+
   /// Called once on startup: dirs, hydrate, then cleanup + retries.
   Future<void> init() async {
-    await _files.ensureDirs();
-    _root = await _files.root();
-    _liked = await _store.all();
-    _likedMixes = await _store.allMixes();
-    _dislikes = await _store.allDislikes();
-    _dislikedKeys
-      ..clear()
-      ..addAll([for (final d in _dislikes) d.key]);
-    _loaded = true;
+    try {
+      await _files.ensureDirs();
+      _root = await _files.root();
+      _liked = await _store.all();
+      _likedMixes = await _store.allMixes();
+      _dislikes = await _store.allDislikes();
+      _dislikedKeys
+        ..clear()
+        ..addAll([for (final d in _dislikes) d.key]);
+      _loaded = true;
+    } finally {
+      if (!_ready.isCompleted) _ready.complete();
+    }
     await _refreshBytes();
     await _maintenance();
   }

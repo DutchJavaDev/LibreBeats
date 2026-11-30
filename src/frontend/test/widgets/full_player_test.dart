@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
@@ -55,8 +54,7 @@ void main() {
     addTearDown(tester.view.reset);
 
     final playback = _SilentPlayback();
-    final playstoreState = await PlayStateStore.instance();
-    final player = BackgroundAudioProvider(playback, playstoreState);
+    final player = BackgroundAudioProvider(playback);
     // the provider only learns the current beat through a progress tick
     playback.debugSetNowPlaying(beat, queue: [beat]);
     playback.updateProgress(Duration.zero);

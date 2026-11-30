@@ -5,7 +5,6 @@ import 'package:liberated_beats/data/beatmix_repository.dart';
 import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/listening_history_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/data/play_stats_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
@@ -62,7 +61,6 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final playstoreState = await PlayStateStore.instance();
     final stats = (await tester.runAsync(() async => PlayStatsProvider(
         PlayStatsStore(
             database:
@@ -77,8 +75,7 @@ void main() {
       return summary;
     }))!;
     // the real service stays idle in tests, see home_screen_test
-    final player =
-        BackgroundAudioProvider(AudioPlaybackService(), playstoreState);
+    final player = BackgroundAudioProvider(AudioPlaybackService());
 
     await tester.pumpWidget(
       MultiProvider(

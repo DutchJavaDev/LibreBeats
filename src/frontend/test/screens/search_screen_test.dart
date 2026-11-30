@@ -6,7 +6,6 @@ import 'package:liberated_beats/data/beat_repository.dart';
 import 'package:liberated_beats/data/beatmix_repository.dart';
 import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:liberated_beats/providers/catalog_provider.dart';
@@ -322,9 +321,7 @@ Future<({LibreProvider provider, FakeBeatMixRepository repo})>
     FakeDownloader('unused'),
   );
 
-  final playstoreState = (await tester.runAsync(PlayStateStore.instance))!;
-  final player =
-      BackgroundAudioProvider(AudioPlaybackService(), playstoreState);
+  final player = BackgroundAudioProvider(AudioPlaybackService());
 
   await tester.pumpWidget(MultiProvider(
     providers: [
@@ -369,9 +366,7 @@ Future<LibreProvider> _pumpSearchScreen(WidgetTester tester) async {
   );
 
   // the real service stays idle here, nothing is played
-  final playstoreState = (await tester.runAsync(PlayStateStore.instance))!;
-  final player =
-      BackgroundAudioProvider(AudioPlaybackService(), playstoreState);
+  final player = BackgroundAudioProvider(AudioPlaybackService());
 
   await tester.pumpWidget(MultiProvider(
     providers: [

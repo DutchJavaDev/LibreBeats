@@ -50,49 +50,71 @@ PlayStateRecord _record({
   );
 }
 
-/// Writes [record] where the app keeps it, then loads the store the way
-/// launch does.
+/// Saves [record] the way playback does, then loads the store the way launch
+/// does.
 Future<PlayStateStore> _storeWith(PlayStateRecord record) async {
-  await SharedPreferencesAsync().setString(
-      PlayStateStore.playStateKey, jsonEncode(playStateRecordToJson(record)));
+  await (await PlayStateStore.load()).saveQueue(record);
   return PlayStateStore.load();
 }
 
-/// Records what would have gone to the player, never touches it. Restoring
-/// must end paused: any play request is counted.
+Future<void> _settle() => Future<void>.delayed(Duration.zero);
+
+/// Counts the writes per key. The data itself stays in memory.
+base class _CountingPrefs extends InMemorySharedPreferencesAsync {
+  _CountingPrefs() : super.empty();
+
+  final writes = <String, int>{};
+
+  @override
+  Future<bool> setString(
+      String key, String value, SharedPreferencesOptions options) {
+    writes[key] = (writes[key] ?? 0) + 1;
+    return super.setString(key, value, options);
+  }
+}
+
+/// Records what would have gone to the player, never touches it. Every
+/// load, seek and play is logged in [events], in order.
 class _RestorePlayback extends AudioPlaybackService {
+  _RestorePlayback(PlayStateStore store) : super(playStateStore: store);
+
   List<String>? loadedKeys;
   int? loadedIndex;
   List<int>? loadedOrder;
   bool? loadedShuffle;
   LoopMode? loadedRepeat;
+  bool? loadedPreload;
+  int loads = 0;
   final seeks = <Duration>[];
-  int playCalls = 0;
+  final events = <String>[];
   bool failStreams = false;
 
   @override
   Future<void> loadPlayerQueue(
       List<UriAudioSource> sources, int initialIndex, ShuffleOrder shuffleOrder,
-      {bool? shuffle, LoopMode? repeat}) async {
+      {bool? shuffle, LoopMode? repeat, bool preload = true}) async {
     if (failStreams && sources.any((s) => s.uri.scheme.startsWith('http'))) {
       throw Exception('server down');
     }
+    loads++;
+    events.add('load');
     loadedKeys = [for (final s in sources) s.tag.toString()];
     loadedIndex = initialIndex;
     loadedOrder = shuffleOrder.indices.toList();
     loadedShuffle = shuffle;
     loadedRepeat = repeat;
+    loadedPreload = preload;
   }
 
   @override
   Future<void> setSeek(Duration position) async {
+    events.add('seek');
     seeks.add(position);
   }
 
   @override
-  Future<bool> togglePlay() async {
-    playCalls++;
-    return false;
+  Future<void> startPlayer() async {
+    events.add('play');
   }
 }
 
@@ -143,26 +165,24 @@ void main() {
 
   test('a corrupt saved record is ignored and cleared', () async {
     await SharedPreferencesAsync()
-        .setString(PlayStateStore.playStateKey, '{not json');
+        .setString(PlayStateStore.legacyKey, '{not json');
 
     final store = await PlayStateStore.load();
 
     expect(store.saved, isNull);
     expect(store.volume, PlayStateStore.defaultVolume);
-    expect(
-        await SharedPreferencesAsync().containsKey(PlayStateStore.playStateKey),
+    expect(await SharedPreferencesAsync().containsKey(PlayStateStore.legacyKey),
         isFalse);
   });
 
   test('a record from another version is ignored and cleared', () async {
     await SharedPreferencesAsync()
-        .setString(PlayStateStore.playStateKey, '{"version":1,"beat":{}}');
+        .setString(PlayStateStore.legacyKey, '{"version":1,"beat":{}}');
 
     final store = await PlayStateStore.load();
 
     expect(store.saved, isNull);
-    expect(
-        await SharedPreferencesAsync().containsKey(PlayStateStore.playStateKey),
+    expect(await SharedPreferencesAsync().containsKey(PlayStateStore.legacyKey),
         isFalse);
   });
 
@@ -170,14 +190,84 @@ void main() {
     final json = playStateRecordToJson(_record(beat: _playable(1)));
     json['position_ms'] = 'soon';
     await SharedPreferencesAsync()
-        .setString(PlayStateStore.playStateKey, jsonEncode(json));
+        .setString(PlayStateStore.legacyKey, jsonEncode(json));
 
     final store = await PlayStateStore.load();
 
     expect(store.saved, isNull);
   });
 
-  test('restore loads the queue, seeks and stays paused', () async {
+  test('an old single-key record is migrated to the two keys and removed',
+      () async {
+    await SharedPreferencesAsync().setString(
+        PlayStateStore.legacyKey,
+        jsonEncode(playStateRecordToJson(_record(
+          beat: _playable(2),
+          queue: [_playable(1), _playable(2), _playable(3)],
+          index: 1,
+        ))));
+
+    final store = await PlayStateStore.load();
+
+    expect(store.saved?.beat.key, 'srv:2');
+    expect(store.saved?.position, const Duration(seconds: 42));
+    expect(store.saved?.queue, hasLength(3));
+    expect(store.volume, 0.5);
+    final prefs = SharedPreferencesAsync();
+    expect(await prefs.containsKey(PlayStateStore.legacyKey), isFalse);
+    expect(await prefs.containsKey(PlayStateStore.queueKey), isTrue);
+    expect(await prefs.containsKey(PlayStateStore.positionKey), isTrue);
+
+    final again = await PlayStateStore.load();
+    expect(again.saved?.beat.key, 'srv:2');
+    expect(again.saved?.queue, hasLength(3));
+  });
+
+  test('a corrupt position key is ignored and the queue record is still used',
+      () async {
+    await _storeWith(_record(
+      beat: _playable(2),
+      queue: [_playable(1), _playable(2), _playable(3)],
+      index: 1,
+    ));
+    await SharedPreferencesAsync()
+        .setString(PlayStateStore.positionKey, '{not json');
+
+    final store = await PlayStateStore.load();
+
+    expect(store.saved?.queue, hasLength(3));
+    expect(store.saved?.beat.key, 'srv:2');
+    expect(store.saved?.position, const Duration(seconds: 42));
+    expect(
+        await SharedPreferencesAsync().containsKey(PlayStateStore.positionKey),
+        isFalse);
+  });
+
+  test('a position naming a track outside the queue falls back to the queue',
+      () async {
+    await _storeWith(_record(
+      beat: _playable(2),
+      queue: [_playable(1), _playable(2), _playable(3)],
+      index: 1,
+    ));
+    await SharedPreferencesAsync().setString(
+        PlayStateStore.positionKey,
+        jsonEncode(playPositionRecordToJson(const PlayPositionRecord(
+          beatKey: 'srv:9',
+          position: Duration(seconds: 5),
+          index: 0,
+          volume: 0.9,
+        ))));
+
+    final store = await PlayStateStore.load();
+
+    expect(store.saved?.beat.key, 'srv:2');
+    expect(store.saved?.position, const Duration(seconds: 42));
+    expect(store.volume, 0.9);
+  });
+
+  test('launch shows the saved track at its position, paused, without a load',
+      () async {
     final store = await _storeWith(_record(
       beat: _playable(2),
       queue: [_playable(1), _playable(2), _playable(3)],
@@ -186,23 +276,74 @@ void main() {
       shuffle: true,
       repeat: LoopMode.one,
     ));
-    final playback = _RestorePlayback();
-    final provider = BackgroundAudioProvider(playback, store);
+    final playback = _RestorePlayback(store);
+    final provider = BackgroundAudioProvider(playback);
+    await playback.launched;
 
-    await provider.resumeLastPlayState(streamingAvailable: true);
+    expect(playback.restoredNotLoaded, isTrue);
+    expect(playback.loads, 0);
+    expect(playback.events, isEmpty);
+    expect(playback.isPlaying, isFalse);
+    expect(provider.currentBeat?.key, 'srv:2');
+    expect(provider.progress, closeTo(42 / 90, 1e-9));
+    expect(provider.shuffle, isTrue);
+    expect(provider.repeatMode, LoopMode.one);
+    expect(provider.isPlaying, isFalse);
+  });
 
+  test('the first play loads the queue once, seeks to the saved position',
+      () async {
+    final store = await _storeWith(_record(
+      beat: _playable(2),
+      queue: [_playable(1), _playable(2), _playable(3)],
+      order: ['srv:3', 'srv:1', 'srv:2'],
+      index: 2,
+      shuffle: true,
+      repeat: LoopMode.one,
+    ));
+    final playback = _RestorePlayback(store)
+      ..streamingReady = Future.value(true);
+    await playback.launched;
+
+    await playback.togglePlay();
+
+    expect(playback.loads, 1);
     expect(playback.loadedKeys, ['srv:1', 'srv:2', 'srv:3']);
     expect(playback.loadedIndex, 1);
     expect(playback.loadedOrder, [2, 0, 1]);
     expect(playback.loadedShuffle, isTrue);
     expect(playback.loadedRepeat, LoopMode.one);
+    expect(playback.loadedPreload, isFalse);
     expect(playback.seeks, [const Duration(seconds: 42)]);
-    expect(playback.playCalls, 0);
-    expect(playback.isPlaying, isFalse);
-    expect(provider.isPlaying, isFalse);
-    expect(provider.currentBeat?.key, 'srv:2');
-    expect(provider.shuffle, isTrue);
-    expect(provider.repeatMode, LoopMode.one);
+    expect(playback.events, ['load', 'seek', 'play']);
+    expect(playback.restoredNotLoaded, isFalse);
+
+    await playback.togglePlay();
+
+    expect(playback.loads, 1);
+  });
+
+  test('the position tick does not rewrite the queue key', () async {
+    final prefs = _CountingPrefs();
+    SharedPreferencesAsyncPlatform.instance = prefs;
+    final store = await PlayStateStore.load();
+    final playback = _RestorePlayback(store);
+
+    await playback.setBeatMix(
+        mix('srv', 7, 'Mix 7', [_playable(1), _playable(2), _playable(3)]),
+        _playable(2));
+    await _settle();
+
+    expect(prefs.writes[PlayStateStore.queueKey], 1);
+    final positionWrites = prefs.writes[PlayStateStore.positionKey]!;
+
+    for (var i = 0; i < 3; i++) {
+      playback.debugSavePosition();
+      await _settle();
+    }
+
+    expect(prefs.writes[PlayStateStore.queueKey], 1);
+    expect(prefs.writes[PlayStateStore.positionKey], positionWrites + 3);
   });
 
   test('an unplayable current track is skipped for the next playable one',
@@ -213,30 +354,34 @@ void main() {
       order: ['srv:1', 'srv:2', 'srv:3'],
       index: 1,
     ));
-    final playback = _RestorePlayback();
-    final provider = BackgroundAudioProvider(playback, store);
+    final playback = _RestorePlayback(store)
+      ..streamingReady = Future.value(true);
+    await playback.launched;
+    expect(playback.loads, 0);
 
-    await provider.resumeLastPlayState(streamingAvailable: true);
+    await playback.togglePlay();
 
     expect(playback.loadedKeys, ['srv:1', 'srv:3']);
     expect(playback.loadedIndex, 1);
     // the saved position was for the skipped track, the next one starts over
     expect(playback.seeks, isEmpty);
-    expect(playback.playCalls, 0);
-    expect(provider.currentBeat?.key, 'srv:3');
+    expect(playback.events, ['load', 'play']);
+    expect(playback.currentBeat?.key, 'srv:3');
   });
 
-  test('nothing playable restores nothing and keeps the record', () async {
+  test('nothing playable keeps the record and reports nothing played',
+      () async {
     final store = await _storeWith(_record(beat: beat('srv', 2)));
-    final playback = _RestorePlayback();
-    final provider = BackgroundAudioProvider(playback, store);
+    final playback = _RestorePlayback(store)
+      ..streamingReady = Future.value(true);
+    final provider = BackgroundAudioProvider(playback);
+    await playback.launched;
 
-    await provider.resumeLastPlayState(streamingAvailable: true);
-
-    expect(playback.loadedKeys, isNull);
-    expect(provider.currentBeat, isNull);
-    expect(
-        await SharedPreferencesAsync().containsKey(PlayStateStore.playStateKey),
+    expect(provider.currentBeat?.key, 'srv:2');
+    expect(await playback.togglePlay(), isFalse);
+    expect(playback.loads, 0);
+    expect(playback.events, isEmpty);
+    expect(await SharedPreferencesAsync().containsKey(PlayStateStore.queueKey),
         isTrue);
   });
 
@@ -246,16 +391,18 @@ void main() {
       queue: [_playable(1), _playable(2)],
       order: ['srv:1', 'srv:2'],
     ));
-    final playback = _RestorePlayback()
+    final playback = _RestorePlayback(store)
+      ..streamingReady = Future.value(false)
+      ..downloadedKeys = (() => Future.value({'srv:1'}))
       ..localSourceResolver = (b) => b.id == 1 ? '/downloads/srv_1.opus' : null;
-    final provider = BackgroundAudioProvider(playback, store);
+    await playback.launched;
 
-    await provider.resumeLastPlayState(streamingAvailable: false);
+    await playback.togglePlay();
 
     expect(playback.loadedKeys, ['srv:1']);
     expect(playback.seeks, [const Duration(seconds: 42)]);
-    expect(provider.currentBeat?.key, 'srv:1');
-    expect(playback.playCalls, 0);
+    expect(playback.currentBeat?.key, 'srv:1');
+    expect(playback.events, ['load', 'seek', 'play']);
   });
 
   test('a failed stream load falls back to the downloads', () async {
@@ -264,15 +411,17 @@ void main() {
       queue: [_playable(1), _playable(2)],
       order: ['srv:2', 'srv:1'],
     ));
-    final playback = _RestorePlayback()
+    final playback = _RestorePlayback(store)
+      ..streamingReady = Future.value(true)
       ..failStreams = true
+      ..downloadedKeys = (() => Future.value({'srv:1'}))
       ..localSourceResolver = (b) => b.id == 1 ? '/downloads/srv_1.opus' : null;
-    final provider = BackgroundAudioProvider(playback, store);
+    await playback.launched;
 
-    await provider.resumeLastPlayState(streamingAvailable: true);
+    await playback.togglePlay();
 
     expect(playback.loadedKeys, ['srv:1']);
-    expect(provider.currentBeat?.key, 'srv:1');
-    expect(playback.playCalls, 0);
+    expect(playback.currentBeat?.key, 'srv:1');
+    expect(playback.events, ['load', 'play']);
   });
 }

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
@@ -21,12 +20,9 @@ import '../fakes.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  PlayStateStore? playstoreState;
-
   setUp(() async {
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
-    playstoreState = await PlayStateStore.instance();
   });
 
   Beat beat(int id) => Beat(
@@ -57,8 +53,7 @@ void main() {
       providers: [
         ChangeNotifierProvider<LikedProvider>.value(value: liked),
         ChangeNotifierProvider<BackgroundAudioProvider>(
-          create: (_) =>
-              BackgroundAudioProvider(AudioPlaybackService(), playstoreState!),
+          create: (_) => BackgroundAudioProvider(AudioPlaybackService()),
         ),
       ],
       child: MaterialApp(

@@ -2,73 +2,38 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:liberated_beats/config/helpers.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/services/audio_playback_service.dart';
 
 final class BackgroundAudioProvider extends ChangeNotifier {
-  BackgroundAudioProvider(this._playbackService, this._playStateStore) {
+  BackgroundAudioProvider(this._playbackService) {
     _playbackService.setUpdateProgressCallback(updateProgress);
     // repaint the history UI when a play is recorded or the persisted
     // history finishes loading on startup
     _playbackService.setRecentsChangedCallback(notifyListeners);
     // repaint when the sleep timer arms, disarms or fires
     _playbackService.setSleepChangedCallback(notifyListeners);
-
-    unawaited(resumeLastPlayState());
-  }
-
-  Future<void> resumeLastPlayState() async {
-    if (_playStateStore.lastPlayedBeat != null &&
-        _playStateStore.lastPlayedBeatMix != null &&
-        _playStateStore.lastPlayedBeatMix!.title.isNotEmpty) {
-      _currentBeat = _playStateStore.lastPlayedBeat;
-
-      // PrintLog('Restoring beat + beatmix');
-
-      // a failed load (dead server, bad url) should not flip to "playing"
-      final loaded = await _playbackService.setBeatMix(
-          _playStateStore.lastPlayedBeatMix, _currentBeat);
-      if (!loaded) {
-        PrintLog('Failed to load ${_currentBeat!.artist}');
-        _playbackService.removeRecent(_currentBeat!.key);
-        return;
-      }
-    } else if (_playStateStore.lastPlayedBeat != null) {
-      _currentBeat = _playStateStore.lastPlayedBeat;
-
-      // PrintLog('Restoring beat');
-
-      // a failed load (dead server, bad url) should not flip to "playing"
-      final loaded = await _playbackService.setBeatSource(_currentBeat!);
-      if (!loaded) {
-        PrintLog('Failed to load ${_currentBeat!.artist}');
-        _playbackService.removeRecent(_currentBeat!.key);
-        return;
-      }
-
-      if (_playStateStore.lastKnowQueue.isNotEmpty) {
-        _playbackService.queueBeats.clear();
-        _playbackService.queueBeats.add(_currentBeat!);
-      }
-    }
-
-    if (_playStateStore.lastPlayedBeatElapsedDuration != null) {
-      final elapsedDuration = _playStateStore.lastPlayedBeatElapsedDuration!;
-
-      await _playbackService.seek(elapsedDuration);
-    }
-
-    if (_playStateStore.lastKnowVolume! > 0) {
-      // This is to relflect the actual value in the UI
-      _volume = _playStateStore.lastKnowVolume!;
-    }
+    // the saved track is read in the background, it can land before or after
+    // this provider exists
+    _playbackService.setPlayStateRestoredCallback(_onPlayStateRestored);
+    if (_playbackService.restoredNotLoaded) _syncFromPlayback();
   }
 
   final AudioPlaybackService _playbackService;
 
-  final PlayStateStore _playStateStore;
+  void _onPlayStateRestored() {
+    _syncFromPlayback();
+    notifyListeners();
+  }
+
+  // the shuffle, repeat and volume the UI paints, read from the restored state
+  void _syncFromPlayback() {
+    _currentBeat = _playbackService.currentBeat;
+    _shuffle = _playbackService.shuffleEnabled;
+    _repeatMode = _playbackService.repeatMode;
+    _volume = _playbackService.volume;
+    _progressNotifier.value = _playbackService.progress;
+  }
 
   List<Beat> get recentBeats => _playbackService.recentBeats;
 
@@ -140,9 +105,6 @@ final class BackgroundAudioProvider extends ChangeNotifier {
     final loaded = await _playbackService.setBeatMix(beatmix, selectedBeat);
     if (!loaded) return false;
 
-    await _playStateStore.setLastPlayedBeatAndBeatMix(
-        selectedBeat, Duration.zero, _playbackService.queueBeats, beatmix);
-
     await togglePlay();
     return true;
   }
@@ -169,9 +131,6 @@ final class BackgroundAudioProvider extends ChangeNotifier {
       return false;
     }
 
-    await _playStateStore.setLastPlayedBeatAndBeatMix(
-        beat, Duration.zero, [], null);
-
     await togglePlay();
     return true;
   }
@@ -193,8 +152,6 @@ final class BackgroundAudioProvider extends ChangeNotifier {
     if (_currentBeat != currentBeat || _lastNotifiedPlaying != playing) {
       _currentBeat = currentBeat;
       _lastNotifiedPlaying = playing;
-      _playStateStore.setLastPlayedBeatAndBeatMix(_currentBeat, Duration.zero,
-          _playbackService.queueBeats, _playbackService.currentBeatMix);
       notifyListeners();
     }
   }
@@ -247,6 +204,13 @@ final class BackgroundAudioProvider extends ChangeNotifier {
 
   Future<void> skipToQueueItem(int index) async {
     await _playbackService.skipToQueueItem(index);
+    notifyListeners();
+  }
+
+  /// Called when a song is hidden. See [AudioPlaybackService.removeFromQueue].
+  Future<void> removeFromQueue(String beatKey) async {
+    await _playbackService.removeFromQueue(beatKey);
+    _currentBeat = _playbackService.currentBeat;
     notifyListeners();
   }
 

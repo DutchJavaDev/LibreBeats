@@ -8,13 +8,15 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:liberated_beats/data/beat_repository.dart';
 import 'package:liberated_beats/data/liked_store.dart';
+import 'package:liberated_beats/data/listening_history_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/data/play_stats_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:shared_preferences/util/legacy_to_async_migration_util.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
+import 'package:liberated_beats/providers/listening_summary_provider.dart';
+import 'package:liberated_beats/providers/open_beatmix_provider.dart';
 import 'package:liberated_beats/providers/play_stats_provider.dart';
 import 'package:liberated_beats/providers/theme_provider.dart';
 import 'package:liberated_beats/services/audio_playback_service.dart';
@@ -49,9 +51,6 @@ Future<void> main() async {
     migrationCompletedKey: 'migrationCompleted',
   );
 
-  // pre-Load playstate instance
-  await PlayStateStore.instance();
-
   // fonts are bundled in assets/google_fonts, no runtime download
   GoogleFonts.config.allowRuntimeFetching = false;
 
@@ -69,7 +68,7 @@ Future<void> main() async {
   await serverRegistry.load(seed: _seedServersFromEnvironment());
 
   // dont await, LibreProvider waits for this before fetching
-  serverRegistry.connectAll();
+  final serversConnecting = serverRegistry.connectAll();
 
   // awaited so the platform side is bound before the app starts playing
   await setupAudioService(audioPlaybackService);
@@ -89,13 +88,31 @@ Future<void> main() async {
   audioPlaybackService.localSourceResolver =
       (beat) => likedProvider.localAudioFor(beat.key);
 
+  // the saved queue is shown at once and only loaded on the first play. That
+  // load needs the download keys, and a stream needs a server that connected
+  audioPlaybackService.downloadedKeys = () async {
+    await likedProvider.ready;
+    return likedProvider.downloadedKeys();
+  };
+  audioPlaybackService.streamingReady =
+      serversConnecting.then((_) => serverRegistry.healthy.isNotEmpty);
+
   // play counts for the home screen's On repeat / Heavy rotation, counted
   // by the service (30s or half the track) and persisted on device
-  final playStatsProvider = PlayStatsProvider(PlayStatsStore());
+  final listeningHistory = ListeningHistoryStore();
+  final playStatsProvider =
+      PlayStatsProvider(PlayStatsStore(), history: listeningHistory);
   unawaited(playStatsProvider.init());
   audioPlaybackService.setPlayCountedCallback(playStatsProvider.recordPlay);
 
-  final playStateStore = await PlayStateStore.instance();
+  // streak and daily goal on the home header, refreshed after every counted play
+  final listeningSummary = ListeningSummaryProvider(listeningHistory);
+  unawaited(listeningSummary.init());
+  playStatsProvider.addListener(() => listeningSummary.refresh());
+
+  // the service reads the saved play state in the background, the provider
+  // picks it up whenever it lands
+  final backgroundPlayer = BackgroundAudioProvider(audioPlaybackService);
 
   runApp(
     MultiProvider(
@@ -105,15 +122,17 @@ Future<void> main() async {
         Provider<BeatMixRepository>.value(value: beatMixRepository),
         Provider<BeatRepository>.value(value: beatRepository),
         Provider<AudioPlaybackService>.value(value: audioPlaybackService),
-        ChangeNotifierProvider(
-            create: (_) =>
-                BackgroundAudioProvider(audioPlaybackService, playStateStore)),
+        ChangeNotifierProvider<BackgroundAudioProvider>.value(
+            value: backgroundPlayer),
         ChangeNotifierProvider(
             create: (_) => LibreProvider(
                 serverRegistry, beatMixRepository, beatRepository)),
         ChangeNotifierProvider<LikedProvider>.value(value: likedProvider),
         ChangeNotifierProvider<PlayStatsProvider>.value(
             value: playStatsProvider),
+        ChangeNotifierProvider<ListeningSummaryProvider>.value(
+            value: listeningSummary),
+        ChangeNotifierProvider(create: (_) => OpenBeatMixProvider()),
       ],
       child: const LiberatedBeatsApp(),
     ),

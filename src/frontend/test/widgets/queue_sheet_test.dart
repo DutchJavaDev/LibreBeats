@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
@@ -75,8 +74,7 @@ void main() {
 
   Future<void> pumpAndOpen(WidgetTester tester, _RecordingPlayback playback,
       LikedProvider liked, List<Beat> queue, Beat current) async {
-    final playstoreState = await PlayStateStore.instance();
-    final player = BackgroundAudioProvider(playback, playstoreState);
+    final player = BackgroundAudioProvider(playback);
     // the provider only learns the current beat through a progress tick
     playback.debugSetNowPlaying(current, queue: queue);
     playback.updateProgress(Duration.zero);
@@ -104,7 +102,8 @@ void main() {
   double rowY(WidgetTester tester, String title) =>
       tester.getTopLeft(find.text(title)).dy;
 
-  testWidgets('plain order, count, one highlight, no hearts', (tester) async {
+  testWidgets('plain order, count, one highlight, unliked hearts',
+      (tester) async {
     final (temp, liked) = (await tester.runAsync(() async {
       final temp = await Directory.systemTemp.createTemp('queue_plain');
       return (temp, await makeLikedProvider(temp));
@@ -119,10 +118,10 @@ void main() {
     expect(find.text('3 songs'), findsOneWidget);
     expect(rowY(tester, 'Beat 1'), lessThan(rowY(tester, 'Beat 2')));
     expect(rowY(tester, 'Beat 2'), lessThan(rowY(tester, 'Beat 3')));
-    // only the current row carries the equalizer, no hearts anywhere
+    // only the current row carries the equalizer, every row has an unliked heart
     expect(find.byType(PlayingBarsIndicator), findsOneWidget);
     expect(find.byIcon(Icons.favorite), findsNothing);
-    //expect(find.byIcon(Icons.favorite_border), findsNothing);
+    expect(find.byTooltip('Like'), findsNWidgets(3));
   });
 
   testWidgets('shuffle on shows the traversal order', (tester) async {
@@ -191,7 +190,7 @@ void main() {
     final (temp, liked) = (await tester.runAsync(() async {
       final temp = await Directory.systemTemp.createTemp('queue_glyph');
       final liked = await makeLikedProvider(temp);
-      await liked.toggleLike(_playable(1));
+      await liked.downloadSong(_playable(1));
       return (temp, liked);
     }))!;
     addTearDown(() => temp.delete(recursive: true));

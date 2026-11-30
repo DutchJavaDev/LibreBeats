@@ -1,116 +1,74 @@
-// Tracks the current beat, beatmix and volumne when changed
-// On app startup it will load the last played beat at the last played position
+// Keeps the playback state on device so it comes back on launch. The
+// playback service writes it and restores it.
+//
+// Two keys. The queue key holds the queue, its order, shuffle and repeat,
+// and is written only when one of those or the track changes. The position
+// key is small and is written every few seconds while playing. The old
+// single record (legacyKey) is read once, migrated to the two keys and
+// removed.
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:liberated_beats/config/helpers.dart';
-import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/models/store_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class PlayStateStore {
-  static const _playStateKey = 'librebeats_play_state';
+  static const legacyKey = 'librebeats_play_state_v2';
+  static const queueKey = 'librebeats_play_queue_v3';
+  static const positionKey = 'librebeats_play_position';
+  static const defaultVolume = 0.25;
 
   static PlayStateStore? _playStoreInstance;
 
-  PlayState? _playState;
+  PlayStateStore._(this.saved, this.volume);
 
-  PlayStateStore._internal();
+  /// What the last session left behind, read once at startup. Null when
+  /// there is nothing to restore or the saved queue was unreadable.
+  final PlayStateRecord? saved;
 
-  Beat? _lastPlayedBeat;
-  Beat? get lastPlayedBeat => _lastPlayedBeat;
+  /// The last volume the user set, kept even when nothing was playing.
+  double volume;
 
-  List<Beat?> _lastKnowQueue = [];
-  List<Beat?> get lastKnowQueue => _lastKnowQueue;
-
-  BeatMix? _lastPlayedBeatMix;
-  BeatMix? get lastPlayedBeatMix => _lastPlayedBeatMix;
-
-  Duration? _lastPlayedBeatElapsedDuration;
-  Duration? get lastPlayedBeatElapsedDuration =>
-      _lastPlayedBeatElapsedDuration ?? Duration.zero;
-
-  double? _lastKnowVolume = 0.25;
-  double? get lastKnowVolume => _lastKnowVolume;
-
-  Future<void> _load() async {
+  /// Reads the saved state. Anything that does not parse is cleared and
+  /// ignored, a storage error is left to propagate. A corrupt position is
+  /// dropped and the queue is used on its own.
+  @visibleForTesting
+  static Future<PlayStateStore> load() async {
     final pref = SharedPreferencesAsync();
 
-    final hasKey = await pref.containsKey(_playStateKey);
+    final legacy = await pref.getString(legacyKey);
+    if (legacy != null) await _migrateLegacy(pref, legacy);
 
-    if (!hasKey) {
-      // Nothing has been saved / first launch
-      _playState = PlayState(
-          currentPlayingBeat: null,
-          currentDuration: Duration.zero,
-          currentBeatMix: null,
-          currentQueue: [],
-          currentVolume: _lastKnowVolume);
-      return;
-    }
+    final queue = await _readQueue(pref);
+    final position = await _readPosition(pref);
+    final volume = position?.volume ?? defaultVolume;
 
-    final rawState = jsonDecode(await pref.getString(_playStateKey) ?? "")
-        as Map<String, dynamic>;
-
-    _playState = playStateFromJson(rawState);
-
-    if (_playState != null && _playState!.currentPlayingBeat != null) {
-      _lastPlayedBeat = _playState!.currentPlayingBeat;
-      _lastPlayedBeatElapsedDuration = _playState!.currentDuration;
-      _lastKnowQueue = _playState!.currentQueue;
-      _lastPlayedBeatMix = _playState!.currentBeatMix;
-      _lastKnowVolume = _playState!.currentVolume;
-    } else {
-      _playState = PlayState(
-          currentPlayingBeat: null,
-          currentDuration: Duration.zero,
-          currentBeatMix: null,
-          currentQueue: [],
-          currentVolume: _lastKnowVolume);
-    }
+    return PlayStateStore._(_compose(queue, position, volume), volume);
   }
 
-  Future<void> updateElapsed(Duration newElapsed, {bool force = false}) async {
-    _lastPlayedBeatElapsedDuration = newElapsed;
-
-    if (force) {
-      PrintLog("Saving elapsed time: $newElapsed");
-      await _updateStore(_lastPlayedBeat, _lastPlayedBeatElapsedDuration,
-          _lastKnowQueue, _lastKnowVolume, _lastPlayedBeatMix);
-      return;
-    }
-  }
-
-  Future<void> updateVolume(double newVolume) async {
-    _lastKnowVolume = newVolume;
-
-    await _updateStore(_lastPlayedBeat, _lastPlayedBeatElapsedDuration,
-        _lastKnowQueue, _lastKnowVolume, _lastPlayedBeatMix);
-  }
-
-  Future<void> setLastPlayedBeatAndBeatMix(Beat? beat,
-      Duration? elapsedDuration, List<Beat?> queue, BeatMix? beatMix) async {
-    _lastPlayedBeat = beat;
-    _lastKnowQueue = queue;
-    _lastPlayedBeatElapsedDuration = elapsedDuration;
-    _lastPlayedBeatMix = beatMix;
-
-    await _updateStore(beat, elapsedDuration, queue, _lastKnowVolume, beatMix);
-  }
-
-  Future<void> _updateStore(Beat? beat, Duration? elapsedDuration,
-      List<Beat?> queue, double? volume, BeatMix? beatMix) async {
-    _playState!.currentPlayingBeat = beat;
-    _playState!.currentDuration = elapsedDuration ?? Duration.zero;
-    _playState!.currentBeatMix = beatMix;
-    _playState!.currentQueue = queue;
-    _playState!.currentVolume = _lastKnowVolume;
-
+  /// Writes the queue and the position. Use it when the queue, its order,
+  /// shuffle, repeat or the current track changed.
+  Future<void> saveQueue(PlayStateRecord record) async {
+    volume = record.volume;
     final pref = SharedPreferencesAsync();
+    await pref.setString(queueKey, jsonEncode(playQueueRecordToJson(record)));
+    await _writePosition(pref, PlayPositionRecord.of(record));
+  }
 
-    final playState = playStateToJson(_playState);
+  /// Writes only the position. The queue key is left alone.
+  Future<void> savePosition(PlayPositionRecord record) async {
+    volume = record.volume;
+    await _writePosition(SharedPreferencesAsync(), record);
+  }
 
-    await pref.setString(_playStateKey, jsonEncode(playState));
+  /// Forgets the saved queue, for when nothing is left to play.
+  Future<void> clear() async {
+    final pref = SharedPreferencesAsync();
+    await pref.remove(queueKey);
+    await pref.remove(positionKey);
+    await pref.remove(legacyKey);
   }
 
   static Future<PlayStateStore> instance() async {
@@ -118,10 +76,77 @@ class PlayStateStore {
       return _playStoreInstance!;
     }
 
-    _playStoreInstance = PlayStateStore._internal();
-
-    await _playStoreInstance!._load();
+    _playStoreInstance = await load();
 
     return _playStoreInstance!;
+  }
+
+  static Future<void> _writePosition(
+      SharedPreferencesAsync pref, PlayPositionRecord record) {
+    return pref.setString(
+        positionKey, jsonEncode(playPositionRecordToJson(record)));
+  }
+
+  // The old record is only migrated when the new queue key is still empty,
+  // a newer queue always wins. The legacy key is removed either way.
+  static Future<void> _migrateLegacy(
+      SharedPreferencesAsync pref, String raw) async {
+    try {
+      final record =
+          playStateRecordFromJson(jsonDecode(raw) as Map<String, dynamic>);
+      if (!await pref.containsKey(queueKey)) {
+        await pref.setString(
+            queueKey, jsonEncode(playQueueRecordToJson(record)));
+        await _writePosition(pref, PlayPositionRecord.of(record));
+      }
+    } catch (e) {
+      PrintLog('Ignoring unreadable play state: $e');
+    }
+    await pref.remove(legacyKey);
+  }
+
+  static Future<PlayStateRecord?> _readQueue(
+      SharedPreferencesAsync pref) async {
+    final raw = await pref.getString(queueKey);
+    if (raw == null) return null;
+    try {
+      return playQueueRecordFromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      PrintLog('Ignoring unreadable play queue: $e');
+      await pref.remove(queueKey);
+      return null;
+    }
+  }
+
+  static Future<PlayPositionRecord?> _readPosition(
+      SharedPreferencesAsync pref) async {
+    final raw = await pref.getString(positionKey);
+    if (raw == null) return null;
+    try {
+      return playPositionRecordFromJson(
+          jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      PrintLog('Ignoring unreadable play position: $e');
+      await pref.remove(positionKey);
+      return null;
+    }
+  }
+
+  // The position wins when it names a track in the queue, otherwise the
+  // queue's own record stands.
+  static PlayStateRecord? _compose(
+      PlayStateRecord? queue, PlayPositionRecord? position, double volume) {
+    if (queue == null) return null;
+    if (position == null) return queue.copyWith(volume: volume);
+
+    final at = queue.queue.indexWhere((b) => b.key == position.beatKey);
+    if (at < 0) return queue.copyWith(volume: volume);
+
+    return queue.copyWith(
+      beat: queue.queue[at],
+      position: position.position,
+      index: position.index,
+      volume: volume,
+    );
   }
 }

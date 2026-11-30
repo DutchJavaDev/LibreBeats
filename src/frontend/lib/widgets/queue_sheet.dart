@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
 import 'package:liberated_beats/widgets/beat_tile.dart';
@@ -65,8 +66,7 @@ class _QueueSheetState extends State<_QueueSheet> {
     if (!mounted || !_scroll.hasClients) return;
     final player = context.read<BackgroundAudioProvider>();
     final beats = player.queueBeats;
-    final order = playbackOrder(
-        beats.length, player.shuffleIndices, player.shuffleEnabled);
+    final order = _visibleOrder(beats, player, context.read<LikedProvider>());
     final key = player.currentBeat?.key;
     final row = order.indexWhere((i) => beats[i].key == key);
     if (row < 0) return;
@@ -74,6 +74,17 @@ class _QueueSheetState extends State<_QueueSheet> {
         .clamp(0.0, _scroll.position.maxScrollExtent)
         .toDouble();
     _scroll.jumpTo(target);
+  }
+
+  // playback order minus the disliked tracks, absolute queue indices
+  static List<int> _visibleOrder(
+      List<Beat> beats, BackgroundAudioProvider player, LikedProvider liked) {
+    final order = playbackOrder(
+        beats.length, player.shuffleIndices, player.shuffleEnabled);
+    return [
+      for (final i in order)
+        if (!liked.isDisliked(beats[i].key)) i
+    ];
   }
 
   @override
@@ -84,8 +95,7 @@ class _QueueSheetState extends State<_QueueSheet> {
 
     final beats = player.queueBeats;
     // recomputed each build so a shuffle toggle re-sorts the open sheet
-    final order = playbackOrder(
-        beats.length, player.shuffleIndices, player.shuffleEnabled);
+    final order = _visibleOrder(beats, player, likedProvider);
     final currentKey = player.currentBeat?.key;
 
     return FractionallySizedBox(
@@ -103,13 +113,13 @@ class _QueueSheetState extends State<_QueueSheet> {
                   const SizedBox(width: 8),
                   Text('Queue', style: theme.textTheme.titleMedium),
                   const Spacer(),
-                  Text('${beats.length} songs',
+                  Text('${order.length} songs',
                       style: theme.textTheme.bodySmall),
                 ],
               ),
             ),
             Expanded(
-              child: beats.isEmpty
+              child: order.isEmpty
                   ? Center(
                       child: Text('Nothing queued',
                           style: theme.textTheme.bodyMedium))
@@ -128,8 +138,15 @@ class _QueueSheetState extends State<_QueueSheet> {
                           isPlaying: isActive && player.isPlaying,
                           liked: likedProvider.isLiked(beat.key),
                           downloaded: likedProvider.isDownloaded(beat.key),
+                          downloadState:
+                              downloadStateFor(likedProvider, beat.key),
                           onLike: () =>
                               toggleBeatLike(context, likedProvider, beat),
+                          onDownload: likedProvider.supportsDownloads
+                              ? () => likedProvider.downloadSong(beat)
+                              : null,
+                          onDislike: () =>
+                              dislikeBeat(context, likedProvider, beat),
                           onTap: () async {
                             if (isActive) {
                               await player.togglePlay();

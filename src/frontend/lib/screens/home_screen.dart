@@ -2,10 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:liberated_beats/data/play_stats_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/models/beat_models.dart';
+import 'package:liberated_beats/models/beat_visibility.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:liberated_beats/providers/catalog_provider.dart';
+import 'package:liberated_beats/providers/liked_provider.dart';
+import 'package:liberated_beats/providers/listening_summary_provider.dart';
 import 'package:liberated_beats/providers/play_stats_provider.dart';
 import 'package:liberated_beats/theme/lb_tokens.dart';
+import 'package:liberated_beats/widgets/beat_tile.dart';
 import 'package:liberated_beats/widgets/browse_mix_card.dart';
 import 'package:liberated_beats/widgets/home_beat_card.dart';
 import 'package:liberated_beats/widgets/lb_brand.dart';
@@ -65,7 +69,7 @@ class HomeScreen extends StatelessWidget {
     final mixes = context.read<LibreProvider>().beatMixes;
     for (final mix in mixes) {
       if (mix.key == stat.key) {
-        showBeatMixDialog(context, mix);
+        openBeatMix(context, mix);
         return;
       }
     }
@@ -79,9 +83,15 @@ class HomeScreen extends StatelessWidget {
     final backgroundPlayer = context.watch<BackgroundAudioProvider>();
     final stats = context.watch<PlayStatsProvider>();
     final registry = context.watch<ServerRegistry>();
+    final liked = context.watch<LikedProvider>();
     final theme = Theme.of(context);
     final topInset = MediaQuery.of(context).padding.top;
-    final tracks = backgroundPlayer.recentBeats;
+    final tracks = withoutDisliked(
+        backgroundPlayer.recentBeats, (b) => b.key, liked.isDisliked);
+    final topBeats =
+        withoutDisliked(stats.rankedBeats, (s) => s.beat.key, liked.isDisliked)
+            .take(10)
+            .toList();
 
     // pull to refresh re-probes the fleet, force skips the once-a-minute
     // throttle so the gesture always does something
@@ -107,6 +117,8 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
           ),
+          // 1b. Streak and daily goal, counted from the local listening history.
+          const SliverToBoxAdapter(child: _ListeningHeader()),
           // 2. History: the last 10 played beats as a horizontal carousel,
           // newest first (a replay moves back to the front).
           if (tracks.isNotEmpty) ...[
@@ -136,7 +148,7 @@ class HomeScreen extends StatelessWidget {
           // 3. On repeat: the most played songs, counted on device (a play is
           // 30s or half the track). Empty shows an invitation, not a gap.
           const SliverToBoxAdapter(child: SectionHeader('On repeat')),
-          if (stats.topBeats.isEmpty)
+          if (topBeats.isEmpty)
             const SliverToBoxAdapter(
               child: _EmptySectionHint('Listen to songs to see this update'),
             )
@@ -144,14 +156,18 @@ class HomeScreen extends StatelessWidget {
             SliverToBoxAdapter(
               child: Column(
                 children: [
-                  for (var i = 0; i < stats.topBeats.length; i++)
+                  for (var i = 0; i < topBeats.length; i++)
                     _RankedBeatRow(
                       rank: i + 1,
-                      beat: stats.topBeats[i].beat,
-                      plays: stats.topBeats[i].plays,
+                      beat: topBeats[i].beat,
+                      plays: topBeats[i].plays,
                       isActive: backgroundPlayer.currentBeat?.key ==
-                          stats.topBeats[i].beat.key,
-                      onTap: () => _playBeat(context, stats.topBeats[i].beat),
+                          topBeats[i].beat.key,
+                      isPlaying: backgroundPlayer.currentBeat?.key ==
+                              topBeats[i].beat.key &&
+                          backgroundPlayer.isPlaying,
+                      likedProvider: liked,
+                      onTap: () => _playBeat(context, topBeats[i].beat),
                     ),
                 ],
               ),
@@ -208,6 +224,111 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
+/// Streak badge and daily goal ring in one compact row. A Wrap, so at large
+/// text scales the ring drops below the streak instead of overflowing.
+class _ListeningHeader extends StatelessWidget {
+  const _ListeningHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = context.watch<ListeningSummaryProvider>();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final tokens = theme.extension<LbTokens>()!;
+
+    if (!summary.isLoaded) {
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: SizedBox(
+          height: 40,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final streak = summary.streakDays > 0
+        ? Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: tokens.warning.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.local_fire_department,
+                    size: 18, color: tokens.warning),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text('${summary.streakDays}-day streak',
+                      style: theme.textTheme.titleSmall),
+                ),
+              ],
+            ),
+          )
+        : Text(
+            'Start a streak: 5 minutes today',
+            style: theme.textTheme.bodySmall!
+                .copyWith(color: scheme.onSurfaceVariant),
+          );
+
+    final goalMinutes = summary.goalMinutes;
+    final ring = !summary.goalOn
+        ? null
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CircularProgressIndicator(
+                      value: summary.goalSecondsToday / (goalMinutes * 60),
+                      strokeWidth: 4,
+                      backgroundColor: scheme.surfaceContainerHighest,
+                      color: summary.goalMet ? tokens.success : scheme.primary,
+                    ),
+                    if (summary.goalMet)
+                      Icon(Icons.check, size: 18, color: tokens.success),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  summary.goalMet
+                      ? 'Goal met'
+                      : '${summary.goalSecondsToday ~/ 60} / $goalMinutes min',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            ],
+          );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          streak,
+          if (ring != null) ring,
+        ],
+      ),
+    );
+  }
+}
+
 /// What an empty play-stats section says instead of disappearing: the
 /// section stays visible and invites listening.
 class _EmptySectionHint extends StatelessWidget {
@@ -229,14 +350,18 @@ class _EmptySectionHint extends StatelessWidget {
   }
 }
 
-/// One most-played row: rank, artwork, title/playlist, play count. Tapping
-/// plays the beat, the active one gets the now-playing tint.
+/// One most-played row: the rank, then a BeatTile with its like, ⋮ and long
+/// press actions. Ranks 1 to 3 get a medal badge, the play count follows the
+/// song's subtitle. Tapping plays the beat, the active one gets the
+/// now-playing tint from BeatTile.
 class _RankedBeatRow extends StatelessWidget {
   const _RankedBeatRow({
     required this.rank,
     required this.beat,
     required this.plays,
     required this.isActive,
+    required this.isPlaying,
+    required this.likedProvider,
     required this.onTap,
   });
 
@@ -244,77 +369,83 @@ class _RankedBeatRow extends StatelessWidget {
   final Beat beat;
   final int plays;
   final bool isActive;
+  final bool isPlaying;
+  final LikedProvider likedProvider;
   final VoidCallback onTap;
+
+  Widget _rank(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final style =
+        theme.textTheme.bodySmall!.copyWith(fontWeight: FontWeight.w700);
+    final Color? medal;
+    final Color? onMedal;
+    switch (rank) {
+      case 1:
+        medal = scheme.primary;
+        onMedal = scheme.onPrimary;
+      case 2:
+        medal = scheme.secondary;
+        onMedal = scheme.onSecondary;
+      case 3:
+        medal = scheme.tertiary;
+        onMedal = scheme.onTertiary;
+      default:
+        medal = null;
+        onMedal = null;
+    }
+
+    final number = Text(
+      '$rank',
+      textAlign: TextAlign.center,
+      style: medal == null
+          ? style.copyWith(color: scheme.onSurfaceVariant)
+          : style.copyWith(color: onMedal),
+    );
+
+    return SizedBox(
+      width: 24,
+      height: 24,
+      child: medal == null
+          ? Center(child: number)
+          : DecoratedBox(
+              decoration: BoxDecoration(color: medal, shape: BoxShape.circle),
+              child: Center(child: number),
+            ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final tokens = theme.extension<LbTokens>()!;
+    final liked = likedProvider;
+    final playsLine = _count(plays, 'play');
+    final subtitle =
+        [beat.subtitle, playsLine].where((s) => s.isNotEmpty).join(' · ');
 
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 18,
-              child: Text(
-                '$rank',
-                style: theme.textTheme.bodySmall!.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: rank == 1
-                      ? tokens.nowPlaying
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                gradient: beat.color,
-                borderRadius: BorderRadius.circular(LbRadius.art),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(LbRadius.art),
-                child: createCachedNetworkImage(
-                  imageUrl: beat.localArtPath ?? beat.thumbnailUrl,
-                  fit: BoxFit.cover,
-                  width: double.infinity,
-                  height: double.infinity,
-                  memCacheWidth: 40,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    beat.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleSmall!.copyWith(
-                      fontSize: 13,
-                      color: isActive ? tokens.nowPlaying : null,
-                    ),
-                  ),
-                  if (beat.subtitle.isNotEmpty)
-                    Text(
-                      beat.subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                ],
-              ),
-            ),
-            Text(_count(plays, 'play'), style: theme.textTheme.bodySmall),
-          ],
+    return Row(
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 16),
+          child: _rank(theme),
         ),
-      ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: BeatTile(
+            beat: beat,
+            isActive: isActive,
+            isPlaying: isPlaying,
+            onTap: onTap,
+            subtitle: subtitle,
+            downloaded: liked.isDownloaded(beat.key),
+            downloadState: downloadStateFor(liked, beat.key),
+            liked: liked.isLiked(beat.key),
+            onLike: () => toggleBeatLike(context, liked, beat),
+            onDownload:
+                liked.supportsDownloads ? () => liked.downloadSong(beat) : null,
+            onDislike: () => dislikeBeat(context, liked, beat),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
 import 'package:liberated_beats/services/audio_playback_service.dart';
@@ -23,17 +22,21 @@ Beat _playable(int id) => Beat(
 /// Records jumps instead of touching the (headless) audio player.
 class _RecordingPlayback extends AudioPlaybackService {
   final jumps = <int>[];
+  final removed = <String>[];
 
   @override
   Future<void> skipToQueueItem(int index) async {
     jumps.add(index);
   }
+
+  @override
+  Future<void> removeFromQueue(String beatKey) async {
+    removed.add(beatKey);
+  }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  PlayStateStore? playstoreState;
 
   setUpAll(() async {
     SharedPreferencesAsyncPlatform.instance =
@@ -41,8 +44,6 @@ void main() {
     // the first load in a process boots just_audio lazily, which drops an
     // orphan MissingPluginException into whichever test runs first. Trip
     // it here in a guarded zone instead.
-
-    playstoreState = await PlayStateStore.instance();
 
     await runZonedGuarded(() async {
       await AudioPlaybackService().setBeatSource(_playable(0));
@@ -89,7 +90,7 @@ void main() {
 
   test('the provider forwards the jump and notifies', () async {
     final playback = _RecordingPlayback();
-    final provider = BackgroundAudioProvider(playback, playstoreState!);
+    final provider = BackgroundAudioProvider(playback);
     var notified = 0;
     provider.addListener(() => notified++);
 
@@ -97,5 +98,26 @@ void main() {
 
     expect(playback.jumps, [3]);
     expect(notified, 1);
+  });
+
+  test('the provider forwards a hidden song to the queue and notifies',
+      () async {
+    final playback = _RecordingPlayback();
+    final provider = BackgroundAudioProvider(playback);
+    var notified = 0;
+    provider.addListener(() => notified++);
+
+    await provider.removeFromQueue('srv:7');
+
+    expect(playback.removed, ['srv:7']);
+    expect(notified, 1);
+  });
+
+  test('hiding a song with nothing loaded leaves the queue alone', () async {
+    final service = AudioPlaybackService();
+
+    await service.removeFromQueue('srv:1');
+
+    expect(service.queueBeats, isEmpty);
   });
 }

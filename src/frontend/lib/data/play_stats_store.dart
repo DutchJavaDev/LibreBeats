@@ -173,8 +173,9 @@ class PlayStatsStore {
         ).toJson());
   }
 
-  /// Most played first, most recently played breaks ties.
-  Future<List<BeatPlayStat>> topBeats({int limit = 10}) async {
+  /// Most played first, most recently played breaks ties. A null [limit]
+  /// returns every beat.
+  Future<List<BeatPlayStat>> topBeats({int? limit = 10}) async {
     final rows = await _beats.find(await _db(),
         finder: Finder(sortOrders: [
           SortOrder('plays', false),

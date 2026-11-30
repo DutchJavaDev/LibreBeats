@@ -28,9 +28,10 @@ class LikedScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final backgroundPlayer = context.watch<BackgroundAudioProvider>();
     final likedProvider = context.watch<LikedProvider>();
-    final beats = [
+    // disliked songs are hidden here too
+    final beats = likedProvider.visibleBeats([
       for (final record in likedProvider.liked) likedProvider.beatFor(record)
-    ];
+    ]);
     final theme = Theme.of(context);
     final tokens = theme.extension<LbTokens>()!;
     final topInset = MediaQuery.of(context).padding.top;
@@ -42,9 +43,9 @@ class LikedScreen extends StatelessWidget {
     final shuffleOn = backgroundPlayer.shuffle;
 
     // only claim "on this device" where downloads actually happen
-    final stats = likedProvider.count == 0
+    final stats = beats.isEmpty
         ? '0 songs'
-        : '${likedProvider.count} songs · '
+        : '${beats.length} songs · '
             '${formatTotalDuration(likedProvider.likedDuration)}'
             '${likedProvider.supportsDownloads ? ' · on this device' : ''}';
 
@@ -177,6 +178,7 @@ class LikedScreen extends StatelessWidget {
                         // always filled here, tapping it un-likes with an undo
                         liked: true,
                         onLike: () => toggleBeatLike(context, likedProvider, t),
+                        onDislike: () => dislikeBeat(context, likedProvider, t),
                         // whole list as the queue, like a beatmix, so skip
                         // next/previous walks through the liked songs
                         onTap: () async {

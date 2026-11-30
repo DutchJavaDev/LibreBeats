@@ -65,6 +65,68 @@ PlayStateRecord playStateRecordFromJson(Map<String, dynamic> json) {
   );
 }
 
+/// The queue part of the split save: everything except the volume and the
+/// position, which live in [playPositionRecordToJson]. The position stays
+/// here too, as the fallback when the position key is missing or names a
+/// track that is not in the queue.
+const int playSplitVersion = 3;
+
+Map<String, dynamic> playQueueRecordToJson(PlayStateRecord r) => {
+      'version': playSplitVersion,
+      'beat': beatToJson(r.beat),
+      'position_ms': r.position.inMilliseconds,
+      'queue_kind': r.kind.name,
+      'queue_sourceid': r.queueSourceId,
+      'queue_id': r.queueId,
+      'queue_title': r.queueTitle,
+      'queue': [for (final b in r.queue) beatToJson(b)],
+      'order': r.order,
+      'index': r.index,
+      'shuffle': r.shuffle,
+      'repeat': r.repeat.name,
+    };
+
+/// Volume is filled in by the caller, the queue record does not carry it.
+PlayStateRecord playQueueRecordFromJson(Map<String, dynamic> json) {
+  if (json['version'] != playSplitVersion) {
+    throw const FormatException('unknown play queue version');
+  }
+  return PlayStateRecord(
+    beat: beatFromJson(json['beat']),
+    position: Duration(milliseconds: json['position_ms'] as int),
+    kind: QueueKind.values.byName(json['queue_kind'] as String),
+    queueSourceId: json['queue_sourceid'] as String,
+    queueId: json['queue_id'] as int,
+    queueTitle: json['queue_title'] as String,
+    queue: [for (final b in json['queue'] as List<dynamic>) beatFromJson(b)],
+    order: [for (final k in json['order'] as List<dynamic>) k as String],
+    index: json['index'] as int,
+    shuffle: json['shuffle'] as bool,
+    repeat: LoopMode.values.byName(json['repeat'] as String),
+    volume: 0,
+  );
+}
+
+Map<String, dynamic> playPositionRecordToJson(PlayPositionRecord r) => {
+      'version': playSplitVersion,
+      'beat_key': r.beatKey,
+      'position_ms': r.position.inMilliseconds,
+      'index': r.index,
+      'volume': r.volume,
+    };
+
+PlayPositionRecord playPositionRecordFromJson(Map<String, dynamic> json) {
+  if (json['version'] != playSplitVersion) {
+    throw const FormatException('unknown play position version');
+  }
+  return PlayPositionRecord(
+    beatKey: json['beat_key'] as String,
+    position: Duration(milliseconds: json['position_ms'] as int),
+    index: json['index'] as int,
+    volume: (json['volume'] as num).toDouble(),
+  );
+}
+
 // same field names as the catalog cache, plus the source server
 Map<String, dynamic> beatToJson(Beat? b) => {
       'id': b?.id,

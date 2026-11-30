@@ -10,7 +10,6 @@ import 'package:liberated_beats/data/beat_repository.dart';
 import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/listening_history_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/data/play_stats_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
@@ -52,9 +51,6 @@ Future<void> main() async {
     migrationCompletedKey: 'migrationCompleted',
   );
 
-  // pre-Load playstate instance
-  await PlayStateStore.instance();
-
   // fonts are bundled in assets/google_fonts, no runtime download
   GoogleFonts.config.allowRuntimeFetching = false;
 
@@ -92,6 +88,15 @@ Future<void> main() async {
   audioPlaybackService.localSourceResolver =
       (beat) => likedProvider.localAudioFor(beat.key);
 
+  // the saved queue is shown at once and only loaded on the first play. That
+  // load needs the download keys, and a stream needs a server that connected
+  audioPlaybackService.downloadedKeys = () async {
+    await likedProvider.ready;
+    return likedProvider.downloadedKeys();
+  };
+  audioPlaybackService.streamingReady =
+      serversConnecting.then((_) => serverRegistry.healthy.isNotEmpty);
+
   // play counts for the home screen's On repeat / Heavy rotation, counted
   // by the service (30s or half the track) and persisted on device
   final listeningHistory = ListeningHistoryStore();
@@ -105,14 +110,9 @@ Future<void> main() async {
   unawaited(listeningSummary.init());
   playStatsProvider.addListener(() => listeningSummary.refresh());
 
-  final playStateStore = await PlayStateStore.instance();
-  final backgroundPlayer =
-      BackgroundAudioProvider(audioPlaybackService, playStateStore);
-
-  // the saved queue comes back once the servers have signed in, paused. With
-  // no healthy server only the downloaded tracks are restored.
-  unawaited(serversConnecting.then((_) => backgroundPlayer.resumeLastPlayState(
-      streamingAvailable: serverRegistry.healthy.isNotEmpty)));
+  // the service reads the saved play state in the background, the provider
+  // picks it up whenever it lands
+  final backgroundPlayer = BackgroundAudioProvider(audioPlaybackService);
 
   runApp(
     MultiProvider(

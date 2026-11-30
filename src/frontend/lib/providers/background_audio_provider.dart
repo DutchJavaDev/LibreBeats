@@ -2,42 +2,38 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:liberated_beats/data/play_state_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/services/audio_playback_service.dart';
 
 final class BackgroundAudioProvider extends ChangeNotifier {
-  BackgroundAudioProvider(this._playbackService, this._playStateStore) {
+  BackgroundAudioProvider(this._playbackService) {
     _playbackService.setUpdateProgressCallback(updateProgress);
     // repaint the history UI when a play is recorded or the persisted
     // history finishes loading on startup
     _playbackService.setRecentsChangedCallback(notifyListeners);
     // repaint when the sleep timer arms, disarms or fires
     _playbackService.setSleepChangedCallback(notifyListeners);
-  }
-
-  /// Brings back the saved queue, track, position, shuffle and repeat, all
-  /// paused. Call it once the servers have connected: [streamingAvailable] is
-  /// false when no server is signed in, then only downloaded tracks return.
-  Future<void> resumeLastPlayState({required bool streamingAvailable}) async {
-    final restored = await _playbackService.restorePlayState(
-        _playStateStore.saved,
-        streamingAvailable: streamingAvailable);
-
-    // reflect the actual values in the UI
-    if (_playStateStore.volume > 0) _volume = _playStateStore.volume;
-    final saved = _playStateStore.saved;
-    if (restored && saved != null) {
-      _currentBeat = _playbackService.currentBeat;
-      _shuffle = saved.shuffle;
-      _repeatMode = saved.repeat;
-    }
-    notifyListeners();
+    // the saved track is read in the background, it can land before or after
+    // this provider exists
+    _playbackService.setPlayStateRestoredCallback(_onPlayStateRestored);
+    if (_playbackService.restoredNotLoaded) _syncFromPlayback();
   }
 
   final AudioPlaybackService _playbackService;
 
-  final PlayStateStore _playStateStore;
+  void _onPlayStateRestored() {
+    _syncFromPlayback();
+    notifyListeners();
+  }
+
+  // the shuffle, repeat and volume the UI paints, read from the restored state
+  void _syncFromPlayback() {
+    _currentBeat = _playbackService.currentBeat;
+    _shuffle = _playbackService.shuffleEnabled;
+    _repeatMode = _playbackService.repeatMode;
+    _volume = _playbackService.volume;
+    _progressNotifier.value = _playbackService.progress;
+  }
 
   List<Beat> get recentBeats => _playbackService.recentBeats;
 

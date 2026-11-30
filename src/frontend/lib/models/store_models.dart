@@ -43,4 +43,55 @@ class PlayStateRecord {
     required this.repeat,
     required this.volume,
   });
+
+  PlayStateRecord copyWith({
+    Beat? beat,
+    Duration? position,
+    List<Beat>? queue,
+    List<String>? order,
+    int? index,
+    bool? shuffle,
+    LoopMode? repeat,
+    double? volume,
+  }) =>
+      PlayStateRecord(
+        beat: beat ?? this.beat,
+        position: position ?? this.position,
+        kind: kind,
+        queueSourceId: queueSourceId,
+        queueId: queueId,
+        queueTitle: queueTitle,
+        queue: queue ?? this.queue,
+        order: order ?? this.order,
+        index: index ?? this.index,
+        shuffle: shuffle ?? this.shuffle,
+        repeat: repeat ?? this.repeat,
+        volume: volume ?? this.volume,
+      );
+}
+
+/// Where playback is, written every few seconds. Small on purpose: the
+/// queue itself is only written when it changes.
+class PlayPositionRecord {
+  /// [Beat.key] of the current track.
+  final String beatKey;
+  final Duration position;
+
+  /// Position of the track within the saved order.
+  final int index;
+  final double volume;
+
+  const PlayPositionRecord({
+    required this.beatKey,
+    required this.position,
+    required this.index,
+    required this.volume,
+  });
+
+  factory PlayPositionRecord.of(PlayStateRecord record) => PlayPositionRecord(
+        beatKey: record.beat.key,
+        position: record.position,
+        index: record.index,
+        volume: record.volume,
+      );
 }

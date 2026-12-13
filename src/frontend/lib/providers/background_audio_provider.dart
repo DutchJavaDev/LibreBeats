@@ -26,12 +26,11 @@ final class BackgroundAudioProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // the shuffle, repeat and volume the UI paints, read from the restored state
+  // the shuffle and repeat the UI paints, read from the restored state
   void _syncFromPlayback() {
     _currentBeat = _playbackService.currentBeat;
     _shuffle = _playbackService.shuffleEnabled;
     _repeatMode = _playbackService.repeatMode;
-    _volume = _playbackService.volume;
     _progressNotifier.value = _playbackService.progress;
   }
 
@@ -39,7 +38,6 @@ final class BackgroundAudioProvider extends ChangeNotifier {
 
   bool _shuffle = false;
   LoopMode _repeatMode = LoopMode.off;
-  double _volume = 1.0;
 
   Beat? get currentBeat => _currentBeat;
   Beat? _currentBeat;
@@ -55,7 +53,6 @@ final class BackgroundAudioProvider extends ChangeNotifier {
 
   bool get shuffle => _shuffle;
   LoopMode get repeatMode => _repeatMode;
-  double get volume => _volume;
 
   Duration get elapsed {
     final track = _playbackService.currentBeat;
@@ -78,6 +75,8 @@ final class BackgroundAudioProvider extends ChangeNotifier {
   Duration? get sleepDuration => _playbackService.sleepDuration;
 
   bool get sleepArmed => sleepRemaining != null || sleepEndOfTrack;
+
+  void checkpointPosition() => _playbackService.checkpointPosition();
 
   void setSleepTimer(Duration? duration) {
     _playbackService.setSleepTimer(duration);
@@ -172,12 +171,6 @@ final class BackgroundAudioProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setVolume(double v) async {
-    _volume = v.clamp(0.0, 1.0);
-    _playbackService.setVolume(_volume);
-    notifyListeners();
-  }
-
   // BaseAudioHandler overides
   Future<void> setSeek(double value) async {
     _progressNotifier.value = value.clamp(0.0, 1.0);
@@ -196,6 +189,11 @@ final class BackgroundAudioProvider extends ChangeNotifier {
   }
 
   List<Beat> get queueBeats => _playbackService.queueBeats;
+
+  Future<void> loadRestoredQueueForDisplay() async {
+    await _playbackService.loadRestoredQueueForDisplay();
+    notifyListeners();
+  }
 
   List<int> get shuffleIndices => _playbackService.shuffleIndices;
 

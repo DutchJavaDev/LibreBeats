@@ -27,7 +27,10 @@ class PlayStateRecord {
 
   final bool shuffle;
   final LoopMode repeat;
+
+  /// Retained for old save formats; the device controls playback loudness.
   final double volume;
+  final String queueRevision;
 
   const PlayStateRecord({
     required this.beat,
@@ -42,6 +45,7 @@ class PlayStateRecord {
     required this.shuffle,
     required this.repeat,
     required this.volume,
+    this.queueRevision = '',
   });
 
   PlayStateRecord copyWith({
@@ -53,6 +57,7 @@ class PlayStateRecord {
     bool? shuffle,
     LoopMode? repeat,
     double? volume,
+    String? queueRevision,
   }) =>
       PlayStateRecord(
         beat: beat ?? this.beat,
@@ -67,6 +72,7 @@ class PlayStateRecord {
         shuffle: shuffle ?? this.shuffle,
         repeat: repeat ?? this.repeat,
         volume: volume ?? this.volume,
+        queueRevision: queueRevision ?? this.queueRevision,
       );
 }
 
@@ -79,13 +85,17 @@ class PlayPositionRecord {
 
   /// Position of the track within the saved order.
   final int index;
+
+  /// Retained for old save formats; the device controls playback loudness.
   final double volume;
+  final String queueRevision;
 
   const PlayPositionRecord({
     required this.beatKey,
     required this.position,
     required this.index,
     required this.volume,
+    this.queueRevision = '',
   });
 
   factory PlayPositionRecord.of(PlayStateRecord record) => PlayPositionRecord(
@@ -93,5 +103,6 @@ class PlayPositionRecord {
         position: record.position,
         index: record.index,
         volume: record.volume,
+        queueRevision: record.queueRevision,
       );
 }

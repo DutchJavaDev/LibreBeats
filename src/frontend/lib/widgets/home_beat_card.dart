@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:liberated_beats/models/beat_models.dart';
+import 'package:liberated_beats/providers/liked_provider.dart';
 import 'package:liberated_beats/theme/lb_tokens.dart';
 import 'package:liberated_beats/widgets/lb_brand.dart';
 import 'package:liberated_beats/widgets/widget_builder.dart';
+import 'package:provider/provider.dart';
 
 /// Square carousel card for a beat: artwork (gradient fallback) with title
 /// and subtitle below. The playing card gets a small equalizer badge on
-/// its artwork instead of a tinted title. Extracted from the home history
-/// row so other carousels can reuse it.
+/// its artwork instead of a tinted title. A ⋮ button on the artwork corner
+/// and a long press both open the song actions sheet. Extracted from the
+/// home history row so other carousels can reuse it.
 class HomeBeatCard extends StatelessWidget {
   const HomeBeatCard({
     super.key,
@@ -36,6 +39,8 @@ class HomeBeatCard extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(LbRadius.card),
         onTap: onTap,
+        onLongPress: () =>
+            showSongActions(context, context.read<LikedProvider>(), beat),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -74,6 +79,26 @@ class HomeBeatCard extends StatelessWidget {
                       child: PlayingBarsIndicator(playing: isPlaying, size: 11),
                     ),
                   ),
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: Material(
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.85),
+                    shape: const CircleBorder(),
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints.tightFor(width: 40, height: 40),
+                      iconSize: 20,
+                      tooltip: 'More actions',
+                      onPressed: () => showSongActions(
+                          context, context.read<LikedProvider>(), beat),
+                      icon: Icon(Icons.more_vert,
+                          color: theme.colorScheme.onSurfaceVariant),
+                    ),
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 6),

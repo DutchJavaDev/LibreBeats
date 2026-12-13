@@ -95,6 +95,9 @@ class BeatMix {
 // this source so it never shows up in heavy rotation
 const String shuffleAllSourceId = 'shuffle-all';
 
+// sourceId of the synthetic Liked Songs queue, matches the liked screen
+const String likedSourceId = 'liked';
+
 class SearchResult {
   final Beat? beat;
   final BeatMix? beatMix;

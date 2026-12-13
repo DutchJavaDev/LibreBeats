@@ -3,10 +3,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liberated_beats/data/liked_store.dart';
+import 'package:liberated_beats/data/listening_history_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
+import 'package:liberated_beats/providers/listening_summary_provider.dart';
 import 'package:liberated_beats/providers/theme_provider.dart';
 import 'package:liberated_beats/screens/settings_screen.dart';
 import 'package:liberated_beats/theme/app_theme.dart';
@@ -39,10 +41,15 @@ void main() {
     return provider;
   }
 
+  Future<ListeningSummaryProvider> makeListening() async =>
+      ListeningSummaryProvider(ListeningHistoryStore(
+          database: await newDatabaseFactoryMemory().openDatabase('hist.db')));
+
   Future<ServerRegistry> pumpSettings(WidgetTester tester,
       {List<(String, String)> seed = const [],
       Set<String>? failing,
-      LikedProvider? liked}) async {
+      LikedProvider? liked,
+      ListeningSummaryProvider? listening}) async {
     // tall surface: the appearance card pushed storage/about further down
     // and lazy slivers never build below the fold
     tester.view.physicalSize = const Size(800, 2000);
@@ -75,6 +82,8 @@ void main() {
           ChangeNotifierProvider<LikedProvider>.value(value: likedProvider),
           ChangeNotifierProvider<ThemeController>(
               create: (_) => ThemeController()),
+          ChangeNotifierProvider<ListeningSummaryProvider>.value(
+              value: listening ?? await makeListening()),
         ],
         // the scaffold hosts the snackbar after clearing downloads
         child: MaterialApp(
@@ -104,6 +113,8 @@ void main() {
           ChangeNotifierProvider<ServerRegistry>.value(value: registry),
           ChangeNotifierProvider<LikedProvider>.value(value: liked),
           ChangeNotifierProvider<ThemeController>.value(value: controller),
+          ChangeNotifierProvider<ListeningSummaryProvider>.value(
+              value: await makeListening()),
         ],
         child: MaterialApp(
             theme: AppTheme.dark, home: const Scaffold(body: SettingsScreen())),
@@ -122,6 +133,22 @@ void main() {
     // the choice lands in shared_preferences
     final prefs = SharedPreferencesAsync();
     expect(await prefs.getString(ThemeController.prefKey), 'light');
+  });
+
+  testWidgets('daily goal row defaults to 30 minutes and picking 60 updates it',
+      (tester) async {
+    await pumpSettings(tester);
+
+    expect(find.text('Daily goal'), findsOneWidget);
+    expect(find.text('30 minutes'), findsOneWidget);
+
+    await tester.tap(find.text('Daily goal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('60 minutes'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('60 minutes'), findsOneWidget);
+    expect(find.text('30 minutes'), findsNothing);
   });
 
   testWidgets('collapsed summary shows the fleet state, no rows',
@@ -281,10 +308,10 @@ void main() {
     expect(find.text('0.0 MB'), findsOneWidget);
     expect(find.text('Nothing downloaded yet'), findsOneWidget);
     // nothing to clear, the destructive row stays hidden
-    expect(find.text('Clear liked downloads'), findsNothing);
+    expect(find.text('Clear downloads'), findsNothing);
 
     // fake downloader writes two 11 byte files per liked beat
-    await tester.runAsync(() => liked.toggleLike(Beat(
+    await tester.runAsync(() => liked.downloadSong(Beat(
           id: 1,
           sourceId: 'https://a.example.com',
           title: 'Beat 1',
@@ -298,7 +325,11 @@ void main() {
 
     expect(find.text('0.0 MB'), findsOneWidget);
     expect(find.textContaining('1 of 1', findRichText: true), findsOneWidget);
-    expect(find.text('Clear liked downloads'), findsOneWidget);
+    expect(find.text('Clear downloads'), findsOneWidget);
+    expect(
+        find.text(
+            'Keeps your likes and playlists, removes files from this device'),
+        findsOneWidget);
   });
 
   testWidgets('clearing liked downloads asks first, cancel keeps everything',
@@ -306,7 +337,7 @@ void main() {
     final (temp, liked) = (await tester.runAsync(() async {
       final temp = await Directory.systemTemp.createTemp('settings_clear');
       final liked = await makeLikedProvider(temp);
-      await liked.toggleLike(Beat(
+      await liked.downloadSong(Beat(
         id: 1,
         sourceId: 'https://a.example.com',
         title: 'Beat 1',
@@ -324,23 +355,25 @@ void main() {
     expect(find.textContaining('1 of 1', findRichText: true), findsOneWidget);
 
     // cancel changes nothing
-    await tester.tap(find.text('Clear liked downloads'));
+    await tester.tap(find.text('Clear downloads'));
     await tester.pumpAndSettle();
     expect(find.text('Delete 0.0 MB?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.textContaining('1 of 1', findRichText: true), findsOneWidget);
 
-    // confirming empties the liked list (the file deletion itself is real io
-    // and covered by the provider's clearAll test)
-    await tester.tap(find.text('Clear liked downloads'));
+    // confirming removes the files but keeps the like (the file deletion
+    // itself is real io and covered by the provider's clearAll test)
+    await tester.tap(find.text('Clear downloads'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete downloads'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Nothing downloaded yet'), findsOneWidget);
-    expect(find.text('Clear liked downloads'), findsNothing);
-    expect(liked.liked, isEmpty);
+    expect(find.textContaining('0 of 1 on disk', findRichText: true),
+        findsOneWidget);
+    expect(find.text('Clear downloads'), findsNothing);
+    expect(liked.liked, hasLength(1));
+    expect(liked.liked.single.state, 'none');
   });
 
   test('formatBytes switches to GB at 1 GB', () {

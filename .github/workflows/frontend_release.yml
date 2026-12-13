@@ -3,7 +3,8 @@ name: LibreBeats Frontend Release
 # Runs on pushes that change the frontend. Pushes to `main` (merged pull
 # requests) publish a stable release `frontend-vX.Y.Z`, with the version
 # calculated from Conventional Commits. Pushes to any other branch publish an
-# `-alpha-release` prerelease that is never tagged in the stable stream.
+# `-alpha-release` prerelease that is never tagged in the stable stream. The
+# calculated version and run number are injected into the app's Settings too.
 on:
   push:
     paths:
@@ -161,10 +162,17 @@ jobs:
 
       - name: Build Android APK
         working-directory: ${{ env.WORKING_DIR }}
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          RELEASE_IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: >-
           flutter build apk --release
-          --build-name=${{ needs.prepare.outputs.version }}
-          --build-number=${{ needs.prepare.outputs.build_number }}
+          --build-name="$RELEASE_VERSION"
+          --build-number="$RELEASE_BUILD_NUMBER"
+          --dart-define=LIBREBEATS_VERSION="$RELEASE_VERSION"
+          --dart-define=LIBREBEATS_BUILD_NUMBER="$RELEASE_BUILD_NUMBER"
+          --dart-define=LIBREBEATS_IS_PRERELEASE="$RELEASE_IS_PRERELEASE"
 
       - name: Verify APK signing certificate
         shell: bash
@@ -194,10 +202,17 @@ jobs:
 
       - name: Build web bundle
         working-directory: ${{ env.WORKING_DIR }}
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          RELEASE_IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: >-
           flutter build web --release
-          --build-name=${{ needs.prepare.outputs.version }}
-          --build-number=${{ needs.prepare.outputs.build_number }}
+          --build-name="$RELEASE_VERSION"
+          --build-number="$RELEASE_BUILD_NUMBER"
+          --dart-define=LIBREBEATS_VERSION="$RELEASE_VERSION"
+          --dart-define=LIBREBEATS_BUILD_NUMBER="$RELEASE_BUILD_NUMBER"
+          --dart-define=LIBREBEATS_IS_PRERELEASE="$RELEASE_IS_PRERELEASE"
 
       - name: Package artifacts
         shell: bash

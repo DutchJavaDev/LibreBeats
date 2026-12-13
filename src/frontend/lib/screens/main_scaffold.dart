@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../data/server_registry.dart';
 import '../providers/catalog_provider.dart';
+import '../providers/background_audio_provider.dart';
 import '../providers/open_beatmix_provider.dart';
 import '../widgets/beatmix_view.dart';
 import '../widgets/lb_brand.dart';
@@ -49,6 +50,11 @@ class _MainScaffoldState extends State<MainScaffold>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final catalog = context.read<LibreProvider>();
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      context.read<BackgroundAudioProvider>().checkpointPosition();
+    }
     if (state == AppLifecycleState.resumed) {
       catalog.setSearchVisible(_selectedIndex == 1);
       if (_selectedIndex == 1) catalog.ensureCatalog();

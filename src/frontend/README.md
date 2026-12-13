@@ -49,7 +49,7 @@ Repositories reach the servers through `ServerRegistry`, so everything above it 
 
 ### Startup (`lib/main.dart`)
 
-Turns off runtime font downloads, locks portrait orientation, loads the theme and the persisted server list (seeded from dart-defines on a fresh install), and starts the sign-ins in the background. It then awaits `AudioService.init` so background playback is ready, starts loading the liked list, the play counts and the listening summary without blocking, and calls `runApp` with everything registered in the `MultiProvider`. Once the servers have signed in, the saved playback state is restored (paused).
+Turns off runtime font downloads, calls `runApp` with a lightweight startup screen, then migrates preferences and loads the theme and persisted server list in the background. Audio service setup and local provider hydration also happen after the first frame; server sign-ins continue without blocking the app shell. Debug builds log elapsed startup times for the first frame and each bootstrap stage. After preference migration, the saved track restores paused from a compact resume snapshot, without waiting for audio service setup. Its full queue is loaded when playback resumes, the queue sheet opens, or shuffle/repeat is changed before playback.
 
 ## File structure
 
@@ -58,6 +58,7 @@ lib/
 ├── main.dart                          # Entry: server seed, audio service, MultiProvider
 ├── app.dart                           # MaterialApp + Material 3 dark theme
 ├── config/
+│   ├── app_version.dart               # Release version/build label from dart-defines
 │   └── helpers.dart                   # PrintLog and JSON mapping helpers
 ├── theme/
 │   ├── app_theme.dart                 # dark and light ColorSchemes + component themes
@@ -68,6 +69,7 @@ lib/
 │   ├── listening_summary.dart        # streak, daily totals and goal math
 │   └── store_models.dart              # PlayStateRecord (saved playback state)
 ├── providers/
+│   ├── app_startup_provider.dart       # first-frame startup gate
 │   ├── background_audio_provider.dart # playback state facade for the UI
 │   ├── catalog_provider.dart          # LibreProvider, the merged beatmix catalog + cache
 │   ├── liked_provider.dart            # likes, downloads, library playlists, hidden songs, plays-from-disk lookup
@@ -78,13 +80,14 @@ lib/
 ├── services/
 │   ├── audio_playback_service.dart    # BaseAudioHandler over just_audio
 │   ├── beat_download_service.dart     # background_downloader behind a small interface
-│   └── play_threshold_counter.dart    # when a listen-through counts as a play
+│   ├── play_threshold_counter.dart    # when a listen-through counts as a play
+│   └── queue_removal.dart             # pure queue-index updates when a song is hidden
 ├── data/
 │   ├── server_registry.dart           # multi-server registry: connections, health checks, persistence
 │   ├── catalog_cache_store.dart       # disk store for per-server results + fetch timers
 │   ├── history_store.dart             # recently played beats (shared_preferences)
 │   ├── listening_history_store.dart   # every counted play with its time, length and source (sembast)
-│   ├── play_state_store.dart          # saved playback state: track, position, queue, order, shuffle, repeat, volume (shared_preferences)
+│   ├── play_state_store.dart          # compact resume snapshot + lazily loaded queue (shared_preferences)
 │   ├── liked_store.dart               # sembast db for liked songs, library playlists and hidden songs
 │   ├── play_stats_store.dart          # sembast db for all-time play counts
 │   ├── offline_media_store.dart       # the offline folder: paths, sizes, orphan sweep
@@ -140,13 +143,14 @@ A real `BaseAudioHandler` (with `SeekHandler`) around a `just_audio` `AudioPlaye
 - an `audio_session` music session pauses when headphones unplug or a call comes in (resumes after the call), and ducks volume when the OS asks
 - every track that starts playing lands in `recentBeats`: newest first, capped at 15 (`_maxRecents`), replaying something moves it back to the top. Saved through `HistoryStore` so it survives a restart. Home shows the whole stored list.
 - a **play is counted** once a track has been listened to for 30 seconds or half its length, whichever comes first (`PlayThresholdCounter` accumulates position deltas, so paused time and seeks don't count and a listen-through counts exactly once; repeat-one loops count per loop). Counted plays go out through `setPlayCountedCallback` to `PlayStatsProvider`. It appends the play to `ListeningHistoryStore` (see [Listening history](#listening-history)) and updates `PlayStatsStore` (sembast, one record per song and per mix), which feeds the home screen's On repeat and Heavy rotation sections. A failed history write is logged and dropped, the play count and playback carry on.
-- the queue it plays from (mix, Liked Songs, shuffle all or a single track), its order, shuffle and repeat are saved through `PlayStateStore` (shared_preferences, key `librebeats_play_queue_v3`) on track changes, queue, shuffle and repeat changes. Where playback is (the track, its position, its index and the volume) is saved to `librebeats_play_position` on play/pause, seek, volume changes and about every 5 seconds while playing, so the queue key is not rewritten on each tick.
-- at startup the saved track is shown in the mini player and full player at its saved position, paused. Nothing is loaded into the player and no file is checked at launch. The first play, next, previous or skip loads the queue once, seeks to the saved position and plays from there. Downloaded tracks play without a server. A streamed track waits for the servers to connect, and a track that can not play is skipped for the next one. An unreadable record is cleared and the app starts with an empty queue. The old single-key record (`librebeats_play_state_v2`) is migrated to the two keys on the first launch and then removed.
-- progress comes from the player's `positionStream`, `playbackEventStream` is piped into `playbackState` for the notification controls, and `AudioService.init` in `main.dart` runs before `runApp`
+- the queue it plays from (mix, Liked Songs, shuffle all or a single track), its complete order, shuffle and repeat are saved through `PlayStateStore` (shared_preferences). The compact resume snapshot and position record carry the queue revision, and preference writes are serialized so a restart cannot combine a current track with a stale queue. Track changes and position checkpoints never replace the full queue with the temporarily playable subset. Position is saved on play/pause, seek, app backgrounding and about every 5 seconds while playing.
+- at startup the saved track is shown from the compact resume snapshot, paused. The full queue is loaded when playback resumes, the queue sheet opens, or shuffle/repeat is changed before playback; audio sources are loaded only when playback resumes. A restored shuffled queue rotates the saved shuffle walk to the current track without randomizing it again. Downloaded tracks play without a server. A streamed track waits for the servers to connect, and a track that can not play is skipped for the next one while the canonical queue remains intact. Older queue records are read once to create the compact resume snapshot. The old single-key record (`librebeats_play_state_v2`) is migrated and removed.
+- playback gain stays at the player's default; users adjust loudness with the device's system volume controls. The app does not restore an independent volume setting.
+- progress comes from the player's `positionStream`, `playbackEventStream` is piped into `playbackState` for the notification controls, and `AudioService.init` runs after the first frame. Playback source loading waits for audio service initialization.
 
 ### `BackgroundAudioProvider` (`lib/providers/background_audio_provider.dart`)
 
-A thin `ChangeNotifier` facade the widgets watch. Exposes `currentBeat`, `isPlaying`, `progress`, `elapsed`, `shuffle`, `repeatMode`, `volume` and `recentBeats`, and registers itself with the service so position ticks and history changes reach the UI. `playBeat(beat)` plays solo, `playBeatMix(mix, beat)` starts queue playback, both toggle play/pause when the tapped beat is already the current one instead of restarting it.
+A thin `ChangeNotifier` facade the widgets watch. Exposes `currentBeat`, `isPlaying`, `progress`, `elapsed`, `shuffle`, `repeatMode` and `recentBeats`, and registers itself with the service so position ticks and history changes reach the UI. `playBeat(beat)` plays solo, `playBeatMix(mix, beat)` starts queue playback, both toggle play/pause when the tapped beat is already the current one instead of restarting it. Device volume controls set loudness.
 
 ## Catalog & data access
 
@@ -224,9 +228,9 @@ The summary is read once on startup and again after every counted play.
 | **Search** | All servers via `LibreProvider` | Sticky pinned header. Search runs as you type, 250 ms after the last key, and at once on submit. The search only runs again when the query or the playlist list changes, so an unchanged catalog does not bring the spinner back. Results come sectioned (songs, playlists) as uniform rows with the match tinted green, liked/downloaded glyphs, and a freshness line at the bottom. Songs from a cached playlist play inside it, skip walks the list. Clearing the field restores the browse grid: sharp square covers with the title below, a heart badge on mixes already in the library, still shuffled per refresh with the drip-in. Tapping a beatmix opens the full-screen mix view: cover, counts, shuffle/heart/play row (synced with the player, download progress when liked) and the track list with the playing beat highlighted. |
 | **Library** | `LikedProvider` | The Liked Songs entry (real count, jumps to the Liked tab) and the playlists in the library: cover from disk, Offline or "Offline · x of y" status. Tap opens the playlist view, long press removes behind a confirm. A "Shuffle all playlists" button starts one shuffled queue over every playlist in the library, offline and streaming (see [Shuffle all playlists](#shuffle-all-playlists)). |
 | **Liked** | `LikedProvider` | The real liked list, newest first, without hidden songs. The header counts songs and total playtime. Play and Shuffle queue the whole list, rows carry the unlike heart (undo in a snackbar) and the on-disk glyph. |
-| **Settings** | `ServerRegistry` + `LikedProvider` + `ThemeController` | Appearance (Dark / Light / System, dark default, persisted), servers, listening (Daily goal), songs (Disliked songs, the list of hidden songs with restore), storage, about. The Servers card is expandable: collapsed a problem-first summary ("1 unreachable · 11 connected"), expanded the fleet grouped by status with the error and its age on unreachable rows, Add/Share pills, an amber Retry all and the default login, filter field past 8 servers. The detail sheet has retry, copyable url/key, a login override and remove-behind-confirm. Storage shows what the downloads take on disk with a usage bar. Clear downloads states its numbers before deleting, and it removes only the downloaded files. Liked songs and library playlists stay (they stream again), and hidden songs stay hidden. About is the app identity row (tap copies the version) and licenses. |
+| **Settings** | `ServerRegistry` + `LikedProvider` + `ThemeController` | Appearance (Dark / Light / System, dark default, persisted), servers, listening (Daily goal), songs (Disliked songs, the list of hidden songs with restore), storage, about. The Servers card is expandable: collapsed a problem-first summary ("1 unreachable · 11 connected"), expanded the fleet grouped by status with the error and its age on unreachable rows, Add/Share pills, an amber Retry all and the default login, filter field past 8 servers. The detail sheet has retry, copyable url/key, a login override and remove-behind-confirm. Storage shows what the downloads take on disk with a usage bar. Clear downloads states its numbers before deleting, and it removes only the downloaded files. Liked songs and library playlists stay (they stream again), and hidden songs stay hidden. About displays and copies the workflow's release version; prereleases include the GitHub run number. |
 
-The `MiniPlayer` docks above the nav bar once something plays and opens the `FullPlayer` sheet: artwork with a paused-scale animation, seek slider (seeks on release), shuffle/repeat, volume, skip previous/next against the current queue, a **sleep timer** (15/30/45 min, 1 h, or end of track — playback pauses when it runs out, the label counts down while armed; session-only), and a **queue view**: a tall sheet with the whole queue in the order it will actually play (the shuffled walk when shuffle is on), scrolled to the current song. Tapping a row jumps the player there without rebuilding or reshuffling anything, the current row toggles play/pause. The heart likes the current song (no download), and the More button opens the same actions sheet as a song row: Download or Retry download, Like or Unlike, Hide song.
+The `MiniPlayer` docks above the nav bar once something plays and opens the `FullPlayer` sheet: artwork with a paused-scale animation, seek slider (seeks on release), shuffle/repeat, skip previous/next against the current queue, a **sleep timer** (15/30/45 min, 1 h, or end of track — playback pauses when it runs out, the label counts down while armed; session-only), and a **queue view**: a tall sheet with the whole queue in the order it will actually play (the shuffled walk when shuffle is on), scrolled to the current song. Loudness follows the device's system volume controls. Tapping a row jumps the player there without rebuilding or reshuffling anything, the current row toggles play/pause. The heart likes the current song (no download), and the More button opens the same actions sheet as a song row: Download or Retry download, Like or Unlike, Hide song.
 
 ### Song actions
 
@@ -255,7 +259,6 @@ Unlike and Hide song both show a snackbar with an Undo action. The rows in Liked
 | `sembast` | The liked/hidden-songs, play-count and listening-history databases (pure Dart, tests run it in memory) |
 | `background_downloader` | Downloads liked beats, keeps going when the app gets backgrounded |
 | `path_provider` | The offline media folder and the sembast database files in app support |
-| `duration` | Imported by `config/helpers.dart` |
 | `shared_preferences_platform_interface` | Test support: the in-memory `SharedPreferencesAsync` used by the tests. Listed under `dependencies` |
 | `flutter_lints` (dev) | Lint rules, included by `analysis_options.yaml` |
 | `flutter_launcher_icons` (dev) | Generates the launcher icons, see [App icon](#app-icon) |
@@ -297,6 +300,15 @@ flutter run --dart-define-from-file=env.json
 - `LIBREBEATS_SEED_URLS` and `LIBREBEATS_SEED_KEYS` are read in `lib/main.dart` and used as the seed servers.
 - Against the self-hosted backend, `LIBREBEATS_SEED_URLS` is the stack's `SUPABASE_PUBLIC_URL` (your reverse-proxied domain) and `LIBREBEATS_SEED_KEYS` is its `SUPABASE_PUBLISHABLE_KEY` (`sh run.sh secrets` in [`src/backend-self-hosted`](../backend-self-hosted/)).
 
+The About row reads its label from [`lib/config/app_version.dart`](lib/config/app_version.dart). Local builds default to `0.1.0` (the current `pubspec.yaml` version). The release workflow supplies `LIBREBEATS_VERSION`, `LIBREBEATS_BUILD_NUMBER` and `LIBREBEATS_IS_PRERELEASE` to both Android and web builds. Main-branch production builds show the semantic version only; other branches are prereleases and show the version plus the GitHub run number. To preview that prerelease label locally, add defines to the run command:
+
+```bash
+flutter run --dart-define-from-file=env.json \
+  --dart-define=LIBREBEATS_VERSION=1.2.3-alpha-release \
+  --dart-define=LIBREBEATS_BUILD_NUMBER=456 \
+  --dart-define=LIBREBEATS_IS_PRERELEASE=true
+```
+
 > Keep `env.json` out of git (it is in `.gitignore`). Values baked in this way do end up in that build's binary, so treat dev builds accordingly. Point the seed values at your own self-hosted stack from [`src/backend-self-hosted`](../backend-self-hosted/).
 
 ## Platforms and native setup
@@ -323,7 +335,7 @@ That takes care of Android (including adaptive icons), iOS (alpha stripped, the 
 |---|---|
 | Streaming playback (single beat + beatmix queue) | Working |
 | Background audio + media notification | Working |
-| Skip / shuffle / repeat / seek / volume | Working, queue based |
+| Skip / shuffle / repeat / seek | Working, queue based; loudness follows system volume |
 | Beatmix browse + full-screen track dialog | Working, menu edge function per server |
 | Multi-server sources (add/remove in settings, health dots) | Working, persisted, bulk QR add/share, per-server retry |
 | Catalog cache (20 min per-server timer, silent refresh) | Working, disk or in-memory, toggle on search |
@@ -331,7 +343,7 @@ That takes care of Android (including adaptive icons), iOS (alpha stripped, the 
 | Search for beats | Working, cached catalog first, live server query when that finds nothing |
 | Supabase auth | Partial, sign-in only (default login + per-server overrides), no registration |
 | Play history (up to 15 kept, all shown on Home) | Working, persisted on device |
-| Resume on startup | Working, restores the last track, position, queue, shuffle, repeat and volume, paused. Streams come back only when their server is reachable |
+| Resume on startup | Working, restores the last track, position, full queue, shuffle walk and repeat mode, paused. Streams come back only when their server is reachable |
 | Play counts (On repeat / Heavy rotation on Home) | Working, counted on device (30s or half the track), all-time, persisted |
 | Listening history, streak and daily goal | Working, every counted play stored on device, goal Off / 15 / 30 / 60 min (default 30) |
 | Server health digest (on Home) | Working, probed on visiting the tab, throttled to once a minute |
@@ -352,7 +364,7 @@ That takes care of Android (including adaptive icons), iOS (alpha stripped, the 
 
 - Live search only kicks in when the cache has zero matches, so partial cached hits can hide newer server content until the next refresh.
 - Offline playback is Android-first: iOS AVPlayer cannot decode the opus files the backend produces (streamed or local), so iOS needs an AAC/M4A rendition server-side or a different player backend before downloads work there.
-- Hiding a song does not stop a queue that was already started. The queue view hides it, but playback still plays it until the queue is started again.
+- Hiding a song removes it from the active queue immediately. If it is the current song, playback advances to the next visible queue item, or pauses on the first remaining item when nothing follows (unless repeat-all is on).
 - Clear downloads in Settings > Storage removes only the files. Likes and library playlists are kept (their songs stream again) and offline playlists switch off. Hidden songs are kept.
 - The Shuffle all playlists button shows the "Add a playlist to your library first" tooltip when the library has no playable track as well, not only when it is empty.
 
@@ -372,9 +384,9 @@ A formatting failure fails the build. `--coverage` writes `coverage/lcov.info`.
 
 Tests run offline, no device or camera needed. Shared fakes are in `test/fakes.dart`. Widget tests must not hit the network or a real server. Fake the repository, not the provider (see [`AGENTS.md`](AGENTS.md)). Server connectivity is faked through the registry's `connector`, and the provider takes small `cacheTtl`/`dripInterval` values in tests.
 
-Covered so far: the models (key identity across servers, playability), ServerRegistry (persistence, add/remove, reconnect logic, the health check: probe vs sign-in, recovery, the throttle), CatalogCacheStore and HistoryStore (round trips, corrupt data), PlayThresholdCounter (the 30s / half-track rule, seeks, pauses, repeat-one) and the service's play counting, PlayStatsStore and PlayStatsProvider (round trips, ranking, distinct songs per mix, restart hydration), LibreProvider (multi-server merge, drip loading, cache ttl, failure recovery, the visible-page watcher, the two-phase search with playlist provenance), LikedStore and LikedProvider (download lifecycle, shared files between songs and mixes, unlike-while-downloading, restart recovery, the orphan sweep, clearAll), match highlighting, the row-heart undo flow, the QR payload parser, the manual add-server dialog, BeatTile, the browse grid, the home screen sections (empty and populated), the library screen, the queue (the ordering function, the service's queue bookkeeping and the sheet itself), the settings servers + storage sections, the sleep timer and the theme controller. Also the listening history store, the streak and goal maths, the listening summary, the hidden-songs filter, the open playlist provider, the main scaffold (the mini player stays docked, back closes an open playlist first), the play state save and restore, the full player and the Home history cards.
+Covered so far: the models (key identity across servers, playability), ServerRegistry (persistence, add/remove, reconnect logic, the health check: probe vs sign-in, recovery, the throttle), CatalogCacheStore and HistoryStore (round trips, corrupt data), PlayThresholdCounter (the 30s / half-track rule, seeks, pauses, repeat-one) and the service's play counting, PlayStatsStore and PlayStatsProvider (round trips, ranking, distinct songs per mix, restart hydration), LibreProvider (multi-server merge, drip loading, cache ttl, failure recovery, the visible-page watcher, the two-phase search with playlist provenance), LikedStore and LikedProvider (download lifecycle, shared files between songs and mixes, unlike-while-downloading, restart recovery, the orphan sweep, clearAll), match highlighting, the row-heart undo flow, the QR payload parser, the manual add-server dialog, BeatTile, the browse grid, the home screen sections (empty and populated), the library screen, the queue (the ordering function, the service's queue bookkeeping and the sheet itself), the settings servers + storage sections, the sleep timer and the theme controller. Also the listening history store, the streak and goal maths, the listening summary, the hidden-songs filter, the open playlist provider, the main scaffold (the mini player stays docked, back closes an open playlist first), play-state save and restore (stale revisions, full-queue preservation, saved shuffle order and initial resume position), the full player and the Home history cards.
 
-Not covered yet: the scanner screen itself (camera), and the audio engine on a device.
+Not covered yet: the scanner screen itself (camera), the audio engine on a device, and end-to-end verification that the release workflow's version defines match the Settings label.
 
 ## Design language
 

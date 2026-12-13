@@ -80,6 +80,7 @@ class _RestorePlayback extends AudioPlaybackService {
 
   List<String>? loadedKeys;
   int? loadedIndex;
+  Duration? loadedPosition;
   List<int>? loadedOrder;
   bool? loadedShuffle;
   LoopMode? loadedRepeat;
@@ -92,7 +93,10 @@ class _RestorePlayback extends AudioPlaybackService {
   @override
   Future<void> loadPlayerQueue(
       List<UriAudioSource> sources, int initialIndex, ShuffleOrder shuffleOrder,
-      {bool? shuffle, LoopMode? repeat, bool preload = true}) async {
+      {bool? shuffle,
+      LoopMode? repeat,
+      Duration? initialPosition,
+      bool preload = true}) async {
     if (failStreams && sources.any((s) => s.uri.scheme.startsWith('http'))) {
       throw Exception('server down');
     }
@@ -100,6 +104,11 @@ class _RestorePlayback extends AudioPlaybackService {
     events.add('load');
     loadedKeys = [for (final s in sources) s.tag.toString()];
     loadedIndex = initialIndex;
+    loadedPosition = initialPosition;
+    shuffleOrder
+      ..clear()
+      ..insert(0, sources.length);
+    if (shuffle == true) shuffleOrder.shuffle(initialIndex: initialIndex);
     loadedOrder = shuffleOrder.indices.toList();
     loadedShuffle = shuffle;
     loadedRepeat = repeat;
@@ -212,7 +221,7 @@ void main() {
     expect(store.saved?.beat.key, 'srv:2');
     expect(store.saved?.position, const Duration(seconds: 42));
     expect(store.saved?.queue, hasLength(3));
-    expect(store.volume, 0.5);
+    expect(store.volume, PlayStateStore.defaultVolume);
     final prefs = SharedPreferencesAsync();
     expect(await prefs.containsKey(PlayStateStore.legacyKey), isFalse);
     expect(await prefs.containsKey(PlayStateStore.queueKey), isTrue);
@@ -263,7 +272,29 @@ void main() {
 
     expect(store.saved?.beat.key, 'srv:2');
     expect(store.saved?.position, const Duration(seconds: 42));
-    expect(store.volume, 0.9);
+    expect(store.volume, PlayStateStore.defaultVolume);
+  });
+
+  test('a stale position from an older queue revision is ignored', () async {
+    await _storeWith(_record(
+      beat: _playable(2),
+      queue: [_playable(1), _playable(2), _playable(3)],
+      index: 1,
+    ));
+    await SharedPreferencesAsync().setString(
+        PlayStateStore.positionKey,
+        jsonEncode(playPositionRecordToJson(const PlayPositionRecord(
+          beatKey: 'srv:1',
+          position: Duration(seconds: 5),
+          index: 0,
+          volume: 0.25,
+          queueRevision: 'older-queue',
+        ))));
+
+    final store = await PlayStateStore.load();
+
+    expect(store.saved?.beat.key, 'srv:2');
+    expect(store.saved?.position, const Duration(seconds: 42));
   });
 
   test('launch shows the saved track at its position, paused, without a load',
@@ -310,13 +341,18 @@ void main() {
     expect(playback.loads, 1);
     expect(playback.loadedKeys, ['srv:1', 'srv:2', 'srv:3']);
     expect(playback.loadedIndex, 1);
-    expect(playback.loadedOrder, [2, 0, 1]);
+    expect(playback.loadedPosition, const Duration(seconds: 42));
+    expect(playback.loadedOrder, [1, 2, 0]);
     expect(playback.loadedShuffle, isTrue);
     expect(playback.loadedRepeat, LoopMode.one);
     expect(playback.loadedPreload, isFalse);
-    expect(playback.seeks, [const Duration(seconds: 42)]);
-    expect(playback.events, ['load', 'seek', 'play']);
+    expect(playback.seeks, isEmpty);
+    expect(playback.events, ['load', 'play']);
     expect(playback.restoredNotLoaded, isFalse);
+
+    final persisted = await PlayStateStore.load();
+    expect(persisted.saved?.queue, hasLength(3));
+    expect(persisted.saved?.beat.key, 'srv:2');
 
     await playback.togglePlay();
 
@@ -400,9 +436,11 @@ void main() {
     await playback.togglePlay();
 
     expect(playback.loadedKeys, ['srv:1']);
-    expect(playback.seeks, [const Duration(seconds: 42)]);
+    expect(playback.loadedPosition, const Duration(seconds: 42));
+    expect(playback.seeks, isEmpty);
     expect(playback.currentBeat?.key, 'srv:1');
-    expect(playback.events, ['load', 'seek', 'play']);
+    expect(playback.events, ['load', 'play']);
+    expect((await PlayStateStore.load()).saved?.queue, hasLength(2));
   });
 
   test('a failed stream load falls back to the downloads', () async {

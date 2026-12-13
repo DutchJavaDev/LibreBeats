@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:liberated_beats/config/app_version.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
 import 'package:liberated_beats/providers/listening_summary_provider.dart';
 import 'package:liberated_beats/providers/theme_provider.dart';
@@ -369,15 +370,15 @@ class _SettingsList extends StatelessWidget {
                 // app identity, tapping copies the version for bug reports
                 ListTile(
                   onTap: () {
-                    Clipboard.setData(
-                        const ClipboardData(text: 'Liberated Beats 0.1.0'));
+                    Clipboard.setData(ClipboardData(
+                        text: 'Liberated Beats $appVersionLabel'));
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       content: Text('Version copied'),
                     ));
                   },
                   leading: const LbEmblem(size: 38),
                   title: const Text('Liberated Beats'),
-                  subtitle: const Text('0.1.0 · open source'),
+                  subtitle: Text('$appVersionLabel · open source'),
                   trailing: Icon(Icons.copy,
                       size: 14, color: theme.colorScheme.onSurfaceVariant),
                 ),
@@ -386,7 +387,7 @@ class _SettingsList extends StatelessWidget {
                   onTap: () => showLicensePage(
                     context: context,
                     applicationName: 'Liberated Beats',
-                    applicationVersion: '0.1.0',
+                    applicationVersion: appVersionLabel,
                   ),
                   leading: _iconBox(context, Icons.description),
                   title: const Text('Licenses'),

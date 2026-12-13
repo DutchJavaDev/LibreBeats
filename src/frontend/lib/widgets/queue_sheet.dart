@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
@@ -51,7 +53,14 @@ class _QueueSheetState extends State<_QueueSheet> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadRestoredQueue());
     // scrolling needs a laid-out viewport, so after the first frame
+    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToCurrent());
+  }
+
+  Future<void> _loadRestoredQueue() async {
+    await context.read<BackgroundAudioProvider>().loadRestoredQueueForDisplay();
+    if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToCurrent());
   }
 

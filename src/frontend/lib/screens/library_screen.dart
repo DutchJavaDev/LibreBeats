@@ -155,11 +155,21 @@ class LibraryScreen extends StatelessWidget {
           ),
           // Liked Songs entry.
           SliverToBoxAdapter(
-            child: ListTile(
-              onTap: () => onOpenLiked?.call(),
-              leading: const LbEmblem(size: 52, showHeart: true),
-              title: const Text('Liked Songs'),
-              subtitle: Text('Playlist · $likedCount songs'),
+            child: Theme(
+              // This tap swaps the IndexedStack child immediately. Suppress
+              // its ink animation so the Library row cannot flash over the
+              // newly shown Liked Songs page.
+              data: theme.copyWith(
+                splashFactory: NoSplash.splashFactory,
+                splashColor: Colors.transparent,
+                highlightColor: Colors.transparent,
+              ),
+              child: ListTile(
+                onTap: () => onOpenLiked?.call(),
+                leading: const LbEmblem(size: 52, showHeart: true),
+                title: const Text('Liked Songs'),
+                subtitle: Text('Playlist · $likedCount songs'),
+              ),
             ),
           ),
           // Liked beatmixes, tap plays, long press removes.

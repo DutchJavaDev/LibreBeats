@@ -323,22 +323,6 @@ class _FullPlayerState extends State<FullPlayer> {
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 8),
-                              // Volume row, same app-wide slider styling.
-                              Row(
-                                children: [
-                                  Icon(Icons.volume_down,
-                                      color: scheme.onSurfaceVariant),
-                                  Expanded(
-                                    child: Slider(
-                                      value: backgroundPlayer.volume,
-                                      onChanged: backgroundPlayer.setVolume,
-                                    ),
-                                  ),
-                                  Icon(Icons.volume_up,
-                                      color: scheme.onSurfaceVariant),
-                                ],
-                              ),
                               // Bottom row: sleep timer + queue.
                               Row(
                                 mainAxisAlignment:

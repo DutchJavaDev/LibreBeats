@@ -13,6 +13,8 @@ import 'package:liberated_beats/data/offline_media_store.dart';
 import 'package:liberated_beats/data/play_stats_store.dart';
 import 'package:liberated_beats/data/server_registry.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
+import 'package:liberated_beats/providers/app_startup_provider.dart';
+import 'package:liberated_beats/config/helpers.dart';
 import 'package:shared_preferences/util/legacy_to_async_migration_util.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
 import 'package:liberated_beats/providers/listening_summary_provider.dart';
@@ -28,7 +30,8 @@ import 'app.dart';
 import 'data/beatmix_repository.dart';
 import 'providers/catalog_provider.dart';
 
-Future<void> main() async {
+void main() {
+  final startupClock = Stopwatch()..start();
   if (kDebugMode) {
     CachedNetworkImage.logLevel = CacheManagerLogLevel.debug;
   } else {
@@ -38,49 +41,21 @@ Future<void> main() async {
 
   WidgetsFlutterBinding.ensureInitialized();
 
-  // SharedPreferences will be a legacy API in the close future from today 8-10-2026
-  // Migrate to SharedPreferences without losting data
-  // This is supported to run every startup
-  const sharedPreferencesOptions = SharedPreferencesOptions();
-  final SharedPreferences prefs = await SharedPreferences.getInstance();
-  await migrateLegacySharedPreferencesToSharedPreferencesAsyncIfNecessary(
-    legacySharedPreferencesInstance: prefs,
-    sharedPreferencesAsyncOptions: sharedPreferencesOptions,
-
-    // Don't ever change this key or else rip settings, kinda
-    migrationCompletedKey: 'migrationCompleted',
-  );
-
   // fonts are bundled in assets/google_fonts, no runtime download
   GoogleFonts.config.allowRuntimeFetching = false;
 
-  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  unawaited(
+      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
 
-  // dark unless the user chose otherwise; also styles the system chrome
   final themeController = ThemeController();
-  await themeController.load(SharedPreferencesAsync());
-
   final serverRegistry = ServerRegistry();
-  final audioPlaybackService = AudioPlaybackService();
-
-  // first run seed comes from --dart-define=LIBREBEATS_SEED_URLS / _KEYS,
-  // after that servers are managed in settings
-  await serverRegistry.load(seed: _seedServersFromEnvironment());
-
-  // dont await, LibreProvider waits for this before fetching
-  final serversConnecting = serverRegistry.connectAll();
-
-  // awaited so the platform side is bound before the app starts playing
-  await setupAudioService(audioPlaybackService);
+  final audioPlaybackService = AudioPlaybackService(deferLaunchState: true);
 
   final beatMixRepository = BeatMixRepository(serverRegistry);
   final beatRepository = BeatRepository(serverRegistry);
 
   final likedProvider = LikedProvider(
       LikedStore(), OfflineMediaStore(), BackgroundMediaDownloader());
-  // loads the liked list, cleans the offline dir and retries unfinished
-  // downloads, no need to hold up startup for it
-  unawaited(likedProvider.init());
 
   // downloaded liked beats play from disk wherever they get tapped, the
   // liked screen, home history, search. Resolved per play, so un-liking
@@ -88,35 +63,35 @@ Future<void> main() async {
   audioPlaybackService.localSourceResolver =
       (beat) => likedProvider.localAudioFor(beat.key);
 
-  // the saved queue is shown at once and only loaded on the first play. That
-  // load needs the download keys, and a stream needs a server that connected
+  // The compact saved track appears on launch. Queue loading waits for resume
+  // or the queue sheet, and needs the download keys and server connections.
   audioPlaybackService.downloadedKeys = () async {
     await likedProvider.ready;
     return likedProvider.downloadedKeys();
   };
-  audioPlaybackService.streamingReady =
-      serversConnecting.then((_) => serverRegistry.healthy.isNotEmpty);
 
   // play counts for the home screen's On repeat / Heavy rotation, counted
   // by the service (30s or half the track) and persisted on device
   final listeningHistory = ListeningHistoryStore();
   final playStatsProvider =
       PlayStatsProvider(PlayStatsStore(), history: listeningHistory);
-  unawaited(playStatsProvider.init());
   audioPlaybackService.setPlayCountedCallback(playStatsProvider.recordPlay);
 
   // streak and daily goal on the home header, refreshed after every counted play
   final listeningSummary = ListeningSummaryProvider(listeningHistory);
-  unawaited(listeningSummary.init());
   playStatsProvider.addListener(() => listeningSummary.refresh());
 
   // the service reads the saved play state in the background, the provider
   // picks it up whenever it lands
   final backgroundPlayer = BackgroundAudioProvider(audioPlaybackService);
+  final appStartup = AppStartupProvider();
 
+  WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _logStartupTiming(startupClock, 'first frame'));
   runApp(
     MultiProvider(
       providers: [
+        ChangeNotifierProvider<AppStartupProvider>.value(value: appStartup),
         ChangeNotifierProvider<ThemeController>.value(value: themeController),
         ChangeNotifierProvider<ServerRegistry>.value(value: serverRegistry),
         Provider<BeatMixRepository>.value(value: beatMixRepository),
@@ -137,6 +112,83 @@ Future<void> main() async {
       child: const LiberatedBeatsApp(),
     ),
   );
+
+  unawaited(_finishStartup(
+    appStartup: appStartup,
+    startupClock: startupClock,
+    themeController: themeController,
+    serverRegistry: serverRegistry,
+    audioPlaybackService: audioPlaybackService,
+    likedProvider: likedProvider,
+    playStatsProvider: playStatsProvider,
+    listeningSummary: listeningSummary,
+  ));
+}
+
+Future<void> _finishStartup({
+  required AppStartupProvider appStartup,
+  required Stopwatch startupClock,
+  required ThemeController themeController,
+  required ServerRegistry serverRegistry,
+  required AudioPlaybackService audioPlaybackService,
+  required LikedProvider likedProvider,
+  required PlayStatsProvider playStatsProvider,
+  required ListeningSummaryProvider listeningSummary,
+}) async {
+  // Bind the platform handler while preferences migrate and local settings
+  // load. The first frame does not wait for this future.
+  final audioReady = setupAudioService(audioPlaybackService);
+  audioPlaybackService.audioServiceReady = audioReady;
+  unawaited(audioReady.then<void>(
+    (_) => _logStartupTiming(startupClock, 'audio service ready'),
+    onError: (Object e, StackTrace st) {
+      PrintLog('Audio service initialization failed: $e\n$st');
+    },
+  ));
+  try {
+    // Keep the SharedPreferences migration before all async preference reads,
+    // but do it after the first frame so it cannot delay app rendering.
+    const options = SharedPreferencesOptions();
+    final legacyPrefs = await SharedPreferences.getInstance();
+    await migrateLegacySharedPreferencesToSharedPreferencesAsyncIfNecessary(
+      legacySharedPreferencesInstance: legacyPrefs,
+      sharedPreferencesAsyncOptions: options,
+      migrationCompletedKey: 'migrationCompleted',
+    );
+    _logStartupTiming(startupClock, 'preferences migrated');
+
+    unawaited(audioPlaybackService.startLaunchState().catchError(
+        (Object e, StackTrace st) =>
+            PrintLog('Playback state restore failed: $e\n$st')));
+
+    await Future.wait([
+      themeController.load(SharedPreferencesAsync()),
+      serverRegistry.load(seed: _seedServersFromEnvironment()),
+    ]);
+    _logStartupTiming(startupClock, 'local settings loaded');
+
+    final serversConnecting = serverRegistry.connectAll();
+    audioPlaybackService.streamingReady =
+        serversConnecting.then((_) => serverRegistry.healthy.isNotEmpty);
+
+    // These stores hydrate independently and are not needed to paint the app
+    // shell. Playback restoration begins only after the preference migration.
+    unawaited(likedProvider.init());
+    unawaited(playStatsProvider.init());
+    unawaited(listeningSummary.init());
+
+    appStartup.markReady();
+    _logStartupTiming(startupClock, 'app shell ready');
+  } catch (e, st) {
+    PrintLog('Startup initialization failed: $e\n$st');
+    appStartup.markReady();
+  }
+}
+
+void _logStartupTiming(Stopwatch clock, String stage) {
+  if (kDebugMode) {
+    PrintLog('Startup $stage: ${clock.elapsedMilliseconds} ms');
+  }
 }
 
 List<(String, String)> _seedServersFromEnvironment() {

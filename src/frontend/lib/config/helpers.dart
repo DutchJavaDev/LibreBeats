@@ -69,7 +69,7 @@ PlayStateRecord playStateRecordFromJson(Map<String, dynamic> json) {
 /// position, which live in [playPositionRecordToJson]. The position stays
 /// here too, as the fallback when the position key is missing or names a
 /// track that is not in the queue.
-const int playSplitVersion = 3;
+const int playSplitVersion = 4;
 
 Map<String, dynamic> playQueueRecordToJson(PlayStateRecord r) => {
       'version': playSplitVersion,
@@ -84,11 +84,12 @@ Map<String, dynamic> playQueueRecordToJson(PlayStateRecord r) => {
       'index': r.index,
       'shuffle': r.shuffle,
       'repeat': r.repeat.name,
+      'queue_revision': r.queueRevision,
     };
 
 /// Volume is filled in by the caller, the queue record does not carry it.
 PlayStateRecord playQueueRecordFromJson(Map<String, dynamic> json) {
-  if (json['version'] != playSplitVersion) {
+  if (json['version'] != 3 && json['version'] != playSplitVersion) {
     throw const FormatException('unknown play queue version');
   }
   return PlayStateRecord(
@@ -104,6 +105,7 @@ PlayStateRecord playQueueRecordFromJson(Map<String, dynamic> json) {
     shuffle: json['shuffle'] as bool,
     repeat: LoopMode.values.byName(json['repeat'] as String),
     volume: 0,
+    queueRevision: json['queue_revision'] as String? ?? '',
   );
 }
 
@@ -113,10 +115,11 @@ Map<String, dynamic> playPositionRecordToJson(PlayPositionRecord r) => {
       'position_ms': r.position.inMilliseconds,
       'index': r.index,
       'volume': r.volume,
+      'queue_revision': r.queueRevision,
     };
 
 PlayPositionRecord playPositionRecordFromJson(Map<String, dynamic> json) {
-  if (json['version'] != playSplitVersion) {
+  if (json['version'] != 3 && json['version'] != playSplitVersion) {
     throw const FormatException('unknown play position version');
   }
   return PlayPositionRecord(
@@ -124,6 +127,7 @@ PlayPositionRecord playPositionRecordFromJson(Map<String, dynamic> json) {
     position: Duration(milliseconds: json['position_ms'] as int),
     index: json['index'] as int,
     volume: (json['volume'] as num).toDouble(),
+    queueRevision: json['queue_revision'] as String? ?? '',
   );
 }
 

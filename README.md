@@ -18,14 +18,14 @@ The project is split in three:
 - [`src/backend-self-hosted`](src/backend-self-hosted): self-hosted [Supabase](https://supabase.com/docs/guides/self-hosting/docker) plus Go services for SQL migrations and audio ingest
 - [`src/backend`](src/backend): [Supabase CLI](https://supabase.com/docs/guides/local-development) project with the same migrations and the `menu` edge function, for pushing to a running Supabase instance. The Go services don't work there, so no ingest
 
-**Current state:** the app streams real audio from one or more Supabase backends, self hosted or deployed to supabase.com from the CLI project. Search, beatmix browsing, background playback and multi-server management (QR code add in Settings, 20 minute catalog cache) all work. Songs can be liked (they stream) or downloaded from their menu, and playlists can be added to the library and kept offline with one switch (Android). Home shows your listening history, a streak and a daily goal, and the Library holds your playlists. On the backend a queue worker ingests YouTube URLs into Postgres and Supabase Storage. More frontend detail in [`src/frontend/README.md`](src/frontend/README.md).
+**Current state:** the app streams audio from one or more Supabase backends, with search, beatmix browsing, background playback and QR-based multi-server management. The catalog is cached for 20 minutes per server. Liking a song or beatmix starts an offline download on supported platforms (Android; iOS keeps likes as streaming bookmarks because it cannot decode the server's Opus files). Home shows recent plays, on-device play counts and server health; Library holds liked beatmixes. The self-hosted backend includes a worker that ingests YouTube URLs into Postgres and Supabase Storage. See [`src/frontend/README.md`](src/frontend/README.md) for frontend details.
 
 ### Prerequisites
 
 - [Flutter](https://docs.flutter.dev/get-started/install) SDK, Dart `>=3.0.0 <4.0.0`
 - [Docker](https://docs.docker.com/get-docker/) with Docker Compose for the Supabase stack
-- [Go](https://go.dev/dl/) `1.25+` for the migration and audio services
-- Bash for the `src/backend-self-hosted/docker/*.sh` helper scripts (Linux/macOS/WSL)
+- [Go](https://go.dev/dl/) `1.25.5` for the migration and audio services
+- Bash for the `src/backend-self-hosted/docker/*.sh` helper scripts; the bootstrap installer is Linux-only
 - [Supabase CLI](https://supabase.com/docs/guides/local-development) for `src/backend` (local stack + deploys)
 
 ## Architecture
@@ -35,10 +35,10 @@ flowchart TD
     listener(["Listener / self-hoster<br/>streams from their own servers<br/>instead of paying a subscription"])
 
     subgraph system["LibreBeats"]
-        app["Flutter app<br/>src/frontend<br/>Home · Search · Library · Liked · Settings · player<br/>background playback, multi-server catalog (20 min cache),<br/>downloads (Android)"]
+        app["Flutter app<br/>src/frontend<br/>Home · Search · Library · Liked · Settings · player<br/>background playback, multi-server catalog (20 min cache),<br/>offline downloads (Android)"]
 
         subgraph backend["Supabase backend, 1..n of these: the self-hosted stack (src/backend-self-hosted) or any instance deployed from the CLI project (src/backend)"]
-            kong["API gateway (Envoy by default, Kong optional)<br/>all client traffic"]
+            gateway["API gateway<br/>Envoy by default in self-hosted; Kong optional"]
             svcs["Auth · PostgREST · Realtime · Studio<br/>sign-in, REST access to the catalog, admin UI"]
             menu["menu<br/>edge function (Deno), the catalog api:<br/>BeatMix records with their beats embedded"]
             db[("PostgreSQL<br/>Librebeats schema: catalog,<br/>staging, logs, migrations")]
@@ -53,9 +53,9 @@ flowchart TD
     ext["Navidrome / Jellyfin<br/>not started"]
 
     listener -- "searches, plays, likes,<br/>adds servers via QR scan" --> app
-    app -- "login (existing accounts only),<br/>merged catalog, audio from Storage" --> kong
-    kong --> svcs
-    kong --> menu
+    app -- "login (existing accounts only),<br/>merged catalog, audio from Storage" --> gateway
+    gateway --> svcs
+    gateway --> menu
     svcs --> db
     svcs --> storage
     menu --> db
@@ -71,8 +71,8 @@ flowchart TD
 
 1. Ingest: URLs get enqueued on `audiopipe-input`, the Go audio worker downloads them with yt-dlp, uploads to Storage and writes the catalog rows.
 2. Catalog: clients fetch `BeatMix` records (with their beats embedded) from every registered server via the `menu` edge function, merged and cached in the app.
-3. Play: the app streams straight from the catalog urls, and plays downloaded copies when there are any (downloads are Android only for now).
-4. Personal library: user playlists and external music servers. Multiple LibreBeats servers can be added in settings with a QR scan, Navidrome/Jellyfin not started.
+3. Play: the app streams from catalog URLs; liked songs and beatmixes can be downloaded for offline playback on Android.
+4. Library: liked beatmixes and liked songs. Multiple LibreBeats servers can be added in Settings with a QR scan; Navidrome/Jellyfin support is not started.
 
 ## Project structure
 
@@ -85,38 +85,24 @@ LibreBeats/
     │   ├── lib/
     │   │   ├── main.dart              # Entry point: server seed, audio service, providers
     │   │   ├── app.dart               # MaterialApp + Material 3 dark theme
-    │   │   ├── config/                # helpers
-    │   │   ├── models/                # Beat/BeatMix/SearchResult models + sample data
-    │   │   ├── providers/             # BackgroundAudioProvider, LibreProvider, LikedProvider
-    │   │   ├── services/              # AudioPlaybackService (just_audio + audio_service)
-    │   │   ├── data/                  # ServerRegistry, repositories, disk stores (cache, history, liked, offline files)
-    │   │   ├── screens/               # main_scaffold, home, search, library, liked, settings
-    │   │   └── widgets/               # mini/full player, tiles, QR server scanner
+    │   │   ├── config/                # serialization and helpers
+    │   │   ├── models/                # Beat/BeatMix/SearchResult and persisted-state models
+    │   │   ├── providers/             # playback, catalog, liked media, play stats, theme
+    │   │   ├── services/              # audio playback, download adapter, play counting
+    │   │   ├── data/                  # repositories, server registry, playback/history/liked stores
+    │   │   ├── screens/               # first run, main tabs and their screens
+    │   │   ├── theme/                 # dark/light themes and brand tokens
+    │   │   └── widgets/               # players, queue, beat/mix views, server scanner
     │   └── test/                      # Flutter unit + widget tests
     ├── backend-self-hosted/
-    │    ├── README.md                  # Backend docs: scripts, services, schema, quirks
+    │    ├── README.MD                     # Self-hosted backend overview
     │    └── docker/
-    │        ├── build.sh                   # Build Supabase + custom images
-    │        ├── run.sh                     # Start stack
-    │        ├── stop.sh                    # docker compose down
-    │        ├── variables.sh               # PROJECT_DIR, BUILD_DIRECTORY, …
-    │        └── supabase/
-    │            ├── docker-compose.yml
-    │            └── service/
-    │                ├── migration/
-    │                │   ├── migration.go
-    │                │   ├── migration_helpers.go
-    │                │   ├── migration_test.go
-    │                │   └── scripts/
-    │                │       └── 0 initial.sql
-    │                └── audio/
-    │                    ├── main.go          # Queue consumer loop
-    │                    ├── pipeline.go      # Queue message / URL helpers
-    │                    ├── database.go      # Beat catalog writes
-    │                    ├── queue.go         # PGMQ pop
-    │                    ├── storage.go       # Supabase Storage uploads
-    │                    ├── sourceHelper.go  # yt-dlp integration
-    │                    └── *_test.go        # Unit tests
+    │        ├── setup.sh / run.sh         # Bootstrap and manage a deployment
+    │        ├── update.sh / reset.sh      # Upgrade or remove deployment data
+    │        ├── docker-compose.yml        # Supabase stack + LibreBeats services
+    │        └── service/
+    │            ├── migration/            # Go migration runner and numbered SQL scripts
+    │            └── audio/                # Go PGMQ consumer and ingest pipeline
     └── backend/
         ├── README.md                  # CLI project docs: local stack, deploys, reverts
         ├── deploy.sh / .ps1           # deploy to the linked project
@@ -135,11 +121,11 @@ Flutter app with a dark, Spotify-like shell.
 
 | Screen | Purpose |
 |--------|---------|
-| **Home** | Greeting, streak and daily goal, history row (persisted), On repeat and Heavy rotation from on-device play counts, server health |
-| **Search** | Title search as you type (sectioned results, match highlighted) + browse grid merging beatmixes from all registered servers |
-| **Library** | Shuffle all playlists, Liked Songs entry + your playlists, long press removes |
-| **Liked** | The liked songs with total playtime, plays as one queue, unlike with undo |
-| **Settings** | Server management (add via QR scan, health grouping, remove), daily goal, hidden songs, offline storage usage + about |
+| **Home** | Recent play history (last 10, persisted), On repeat songs, Heavy rotation beatmixes and a server health digest |
+| **Search** | Song and beatmix search across registered servers, plus a browse grid of beatmixes |
+| **Library** | Liked Songs entry, liked beatmixes, and a shuffle queue over downloaded mix tracks; long press removes a mix |
+| **Liked** | Liked songs, newest first, with total playtime; play or shuffle the list. Songs download on Android and remain streamable on iOS |
+| **Settings** | Appearance (dark/light/system), server management (including QR add/share and health), offline storage and About |
 
 Screens talk to providers, providers to the playback service and the data layer, only the data layer talks to the servers:
 
@@ -147,9 +133,9 @@ Screens talk to providers, providers to the playback service and the data layer,
 flowchart TD
     screens["screens/<br/>main_scaffold, home (history row),<br/>search (results + browse grid), library, liked, settings"]
     widgets["widgets/<br/>mini + full player, beat tiles, QR server scanner"]
-    providers["providers/<br/>BackgroundAudioProvider, LibreProvider (merge + 20 min cache),<br/>LikedProvider (downloads)"]
+    providers["providers/<br/>BackgroundAudioProvider, LibreProvider (merge + 20 min cache),<br/>LikedProvider, PlayStatsProvider, ThemeController"]
     service["services/<br/>AudioPlaybackService: just_audio + audio_service,<br/>background playback, notifications, interruptions"]
-    data["data/<br/>ServerRegistry, repositories,<br/>disk stores: cache, history, liked, offline files"]
+    data["data/<br/>ServerRegistry, repositories,<br/>disk stores: cache, play state, history, liked, offline files, play stats"]
     models["models/ + main.dart + app.dart<br/>Beat / BeatMix / SearchResult, server seed,<br/>Material 3 dark theme"]
     backend[("Supabase backend, 1..n")]
 
@@ -161,31 +147,30 @@ flowchart TD
     models -. "wired in main.dart" .-> providers
 ```
 
-Every declared package is in real use by now: `provider`, `supabase_flutter`, `just_audio` + `audio_service` + `audio_session`, `cached_network_image`, `mobile_scanner`, `shared_preferences`, `google_fonts`, and since the liked feature also `sembast`, `background_downloader` and `path_provider`, see [`pubspec.yaml`](src/frontend/pubspec.yaml).
-
-Where it stands: real streaming (single beats and beatmix queues) with media notifications and background playback, playback pauses when headphones unplug or a call comes in. Servers are added via QR code in settings and persisted on device, the search grid merges every server's beatmixes and caches them for 20 minutes, Home keeps a persistent history of the last 15 plays. Liking a song streams it, a download keeps the file on the device (and likes the song), and a playlist can be kept offline with one switch. Downloads keep working after their server is removed. Downloads are Android only, because the opus files don't play on iOS. Hidden songs are filtered on the device, and listening history stays on the device too. Full details, config and the feature table live in [`src/frontend/README.md`](src/frontend/README.md).
+Where it stands: single songs and beatmix queues stream with media notifications and background playback; audio focus pauses or ducks playback when the OS requests it. Playback state stores the last song, position, mix/queue metadata and app-volume setting; startup reloads the song paused and seeks to its saved position. Servers are added through QR code and persisted on device. Search merges server catalogs and caches them for 20 minutes. Home keeps the last 10 plays and shows on-device song/mix play counts. Liked songs and beatmixes download for offline playback on Android and remain streaming bookmarks on iOS. Full details, configuration and feature status live in [`src/frontend/README.md`](src/frontend/README.md).
 
 ## Backend (`src/backend-self-hosted`)
 
-More backend detail in [`src/backend-self-hosted/README.md`](src/backend-self-hosted/README.md): the deploy scripts, how the build directory works, both services and their quirks.
+More backend detail in [`src/backend-self-hosted/README.MD`](src/backend-self-hosted/README.MD): setup and deployment commands, both Go services, schema, and operational quirks.
 
 ### Supabase stack
 
-[`src/backend-self-hosted/supabase`](src/backend-self-hosted/supabase) is the official **self-hosted Supabase** Docker Compose setup. See [Self-Hosting with Docker](https://supabase.com/docs/guides/self-hosting/docker).
+[`src/backend-self-hosted/docker`](src/backend-self-hosted/docker) contains the official **self-hosted Supabase** Docker Compose stack plus the LibreBeats services. Envoy is the default API gateway; Kong and other options are Compose overrides configured with `sh run.sh config add <name>`. See [Self-Hosting with Docker](https://supabase.com/docs/guides/self-hosting/docker).
 
-- `setup.sh` writes `.env` in the deployment directory and fills in the secrets. Edit it there, not in the checkout.
-- `sh run.sh secrets` prints the dashboard and Postgres passwords and the publishable key.
+- Run `sh setup.sh [--project-dir <name>]` from the `docker/` checkout to create a deployment directory (default: `supabase-project/`). The bootstrap script is Linux-only.
+- In that deployment directory, use `sh run.sh start|stop|status|logs [svc]|secrets|config`. `sh run.sh secrets` prints credentials and API keys; keep its output private.
+- `sh update.sh` upgrades a deployment; `sh reset.sh` deletes its data.
 
 ### Go services
 
 | Service | Package path | Responsibility |
 |---------|----------------|----------------|
-| **migration** | `service/migration` | Applies numbered SQL in `scripts/`; records runs in `Librebeats.Migrations` |
-| **audio** | `service/audio` | Consumes `audiopipe-input` (PGMQ), runs yt-dlp, uploads to Storage, writes `Beat` / `BeatMix` |
+| **migration** | [`docker/service/migration`](src/backend-self-hosted/docker/service/migration) | One-shot Go runner applies numbered SQL scripts and records them in `Librebeats.Migrations` |
+| **audio** | [`docker/service/audio`](src/backend-self-hosted/docker/service/audio) | Go worker consumes `audiopipe-input` (PGMQ), runs yt-dlp, uploads to Storage, writes `Beat` / `BeatMix` |
 
 ### Database schema (`Librebeats`)
 
-Defined in [`0 initial.sql`](src/backend-self-hosted/supabase/service/migration/scripts/0%20initial.sql):
+Defined in [`0 initial.sql`](src/backend-self-hosted/docker/service/migration/scripts/0%20initial.sql):
 
 ```mermaid
 erDiagram
@@ -261,26 +246,25 @@ flutter test
 | `audio` | Queue JSON URL parsing, playlist URL detection, directory/file helpers, archive lookup, `ProgressState`, required env panics |
 | `frontend` | Models, ServerRegistry (persistence/reconnect), catalog provider (merge/drip/cache/failures/search), liked store + provider (downloads, shared files, sweep), disk stores, QR payload parsing, add-server dialog, BeatTile, browse grid, library, settings servers + storage cards |
 
-Integration tests against a live Supabase stack are not included yet.
+The Go and Flutter tests above run without Docker. Docker-backed stack checks are available under [`src/backend-self-hosted/docker/tests`](src/backend-self-hosted/docker/tests) and require Docker.
 
 ## Getting started
 
 ### Backend, self hosted
 
-Run the installer from [`src/backend-self-hosted/docker`](src/backend-self-hosted/docker). It creates a separate deployment directory, so the checkout itself never runs Docker.
+Run the bootstrap from [`src/backend-self-hosted/docker`](src/backend-self-hosted/docker) on Linux. It creates a separate deployment directory (default `supabase-project/`); operate the stack from there.
+
+After setup, place a private yt-dlp cookies file at `<deployment-dir>/service/audio/cookies.txt` before the audio image is built. Keep the file out of Git and do not share its contents.
 
 ```bash
-sh setup.sh --public-url https://beats.example.com --proxy host --cookies ~/yt-dlp-cookies.txt
+cd src/backend-self-hosted/docker
+sh setup.sh --project-dir supabase-project
 cd supabase-project
-sh update.sh --check     # preflight: fixes listed here must be resolved before the first start
 sh run.sh start
+sh run.sh status
 ```
 
-- `--proxy host` means nginx already runs on the server. `--proxy docker` uses the bundled nginx-certbot container. The two guides are [hosting-with-existing-nginx.md](src/backend-self-hosted/hosting-with-existing-nginx.md) and [hosting-with-docker-nginx.md](src/backend-self-hosted/hosting-with-docker-nginx.md).
-- `--cookies` is a yt-dlp cookies file in Netscape format. The audio worker needs it.
-- Later changes go through `sh update.sh` and `sh reset.sh` inside the deployment directory. The [backend README](src/backend-self-hosted/README.MD) lists every command.
-
-After startup, use Studio and the API at the address in `SUPABASE_PUBLIC_URL`.
+Use `SUPABASE_PUBLIC_URL` for the API and Studio. Manage services with `sh run.sh stop`, `sh run.sh logs [svc]` and the other `run.sh` commands. Run `sh update.sh` to upgrade (`sh update.sh --dry-run` previews an upgrade) and `sh reset.sh` only when intentionally deleting deployment data.
 
 ### Backend, hosted Supabase project
 
@@ -294,7 +278,7 @@ supabase link --project-ref <ref>
 
 No ingest this way (the audio worker only exists in the self-hosted stack), fill the catalog through the SQL editor or point the app at a self-hosted server as well. Details and the no-login variant in [`src/backend/README.md`](src/backend/README.md).
 
-> **Production:** Default Supabase self-host settings are not production-safe. Rotate secrets, review CORS, and read [security notes](src/backend-self-hosted/supabase/README.md) before exposing the stack.
+> **Production:** Default Supabase self-host settings are not production-safe. Rotate secrets, review CORS and network access, and follow the [upstream security notes](src/backend-self-hosted/docker/README.md#security) before exposing the stack.
 
 ### Frontend
 
@@ -316,7 +300,7 @@ The dart-defines hold the first-run server seed. No login ships in the app: the 
 | Catalog | Read `Beat` / `BeatMix` from Supabase | Done, menu edge function merged across servers with a 20 min cache |
 | Auth | Supabase Auth in Flutter | Wired for existing users, can't register (jet) |
 | Music servers | LibreBeats / Navidrome / Jellyfin | Multiple LibreBeats servers via QR in settings, Navidrome/Jellyfin not started |
-| Likes + offline | Download what you like, play without a server | Done on Android (songs, offline playlists), iOS blocked on opus playback |
+| Likes + offline | Like songs and beatmixes; play downloaded audio without a server | Android downloads; iOS likes stream because Opus playback is unsupported |
 | Ingest | Queue YouTube URLs → catalog | Worker with VT + DLQ; app not connected |
 | Tests | CI + integration tests for DB/queue | Go + Flutter unit/widget tests |
 
@@ -324,5 +308,5 @@ Audio worker env (optional): `QUEUE_VISIBILITY_TIMEOUT_SEC` (default 600), `QUEU
 
 ## License & upstream
 
-- Supabase self-host files: upstream licensing and docs in [`src/backend-self-hosted/supabase/README.md`](src/backend-self-hosted/supabase/README.md).
+- Supabase self-host files: upstream licensing and docs in [`src/backend-self-hosted/docker/README.md`](src/backend-self-hosted/docker/README.md).
 - Other components (Flutter, yt-dlp, Go modules, etc.) carry their own licenses, check each dependency before distribution.

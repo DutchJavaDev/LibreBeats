@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:liberated_beats/config/helpers.dart';
 import 'package:liberated_beats/models/beat_models.dart';
@@ -39,7 +40,7 @@ class OfflineMediaStore {
   // ios needs the do-not-back-up attribute set from native code, handled by
   // a tiny channel in the Runner. Reapplied every start, the flag can reset.
   Future<void> _excludeFromIosBackup(String path) async {
-    if (!Platform.isIOS) return;
+    if (kIsWeb || !Platform.isIOS) return;
     try {
       await const MethodChannel('librebeats/backup')
           .invokeMethod('exclude', path);

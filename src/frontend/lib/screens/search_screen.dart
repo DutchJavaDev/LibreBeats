@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:liberated_beats/config/helpers.dart';
+import 'package:liberated_beats/models/beat_visibility.dart';
 import 'package:liberated_beats/providers/catalog_provider.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
 import 'package:liberated_beats/widgets/browse_mix_card.dart';
@@ -42,13 +45,89 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
+  static const _debounceDelay = Duration(milliseconds: 250);
+
   final TextEditingController _controller = TextEditingController();
+  Timer? _debounce;
   String _query = '';
+
+  // The stream is kept between rebuilds. A new one is made only when the query
+  // or the playlist list changes, otherwise every catalog notify would restart
+  // the search and bring the spinner back.
+  Stream<SearchOutcome>? _searchStream;
+  String _streamQuery = '';
+  List<BeatMix>? _streamMixes;
+  int _streamMixCount = 0;
+
+  // last finished outcome and the query it belongs to, kept on screen while a
+  // rerun of the same query is still searching
+  SearchOutcome? _finished;
+  String _finishedQuery = '';
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _onTextChanged(String v) {
+    _debounce?.cancel();
+    if (v.isEmpty) {
+      _setQuery(v);
+      return;
+    }
+    _debounce = Timer(_debounceDelay, () => _setQuery(_controller.text));
+  }
+
+  void _submit() {
+    _debounce?.cancel();
+    _setQuery(_controller.text);
+  }
+
+  void _setQuery(String v) {
+    if (v == _query) return;
+    setState(() {
+      _query = v;
+      if (v.isEmpty) _searchStream = null;
+    });
+  }
+
+  Stream<SearchOutcome> _searchFor(LibreProvider catalog) {
+    final mixes = catalog.beatMixes;
+    if (_searchStream == null ||
+        _streamQuery != _query ||
+        !identical(_streamMixes, mixes) ||
+        _streamMixCount != mixes.length) {
+      final query = _query;
+      _searchStream =
+          catalog.findAllByTitle(query).map((o) => _keepShown(o, query));
+      _streamQuery = query;
+      _streamMixes = mixes;
+      _streamMixCount = mixes.length;
+    }
+    return _searchStream!;
+  }
+
+  // The provider emits an empty searching outcome whenever the cache misses,
+  // which a catalog change triggers by restarting the search. Show the last
+  // finished results for this query instead of dropping to a spinner.
+  SearchOutcome _keepShown(SearchOutcome outcome, String query) {
+    if (!outcome.searching) {
+      _finished = outcome;
+      _finishedQuery = query;
+      return outcome;
+    }
+    final kept = _finished;
+    if (kept == null || _finishedQuery != query || kept.results.isEmpty) {
+      return outcome;
+    }
+    return SearchOutcome(
+      results: kept.results,
+      live: kept.live,
+      cachedAt: kept.cachedAt,
+      searching: true,
+    );
   }
 
   String _ago(DateTime? t) {
@@ -92,7 +171,7 @@ class _SearchScreenState extends State<SearchScreen> {
           mix: beatMix,
           liked: liked.isMixLiked(beatMix.key),
           hostLabel: hostFor(beatMix),
-          onTap: () => showBeatMixDialog(context, beatMix),
+          onTap: () => openBeatMix(context, beatMix),
         );
       },
     );
@@ -133,6 +212,7 @@ class _SearchScreenState extends State<SearchScreen> {
               query: _query,
               liked: liked.isLiked(r.beat!.key),
               downloaded: liked.isDownloaded(r.beat!.key),
+              downloadState: downloadStateFor(liked, r.beat!.key),
               hostLabel: hostFor(r.beat!),
             ),
         ],
@@ -235,10 +315,8 @@ class _SearchScreenState extends State<SearchScreen> {
                         height: 50, // fixed height for the text field
                         child: TextField(
                           controller: _controller,
-                          onChanged: (v) =>
-                              v.isEmpty ? setState(() => _query = v) : null,
-                          onEditingComplete: () =>
-                              setState(() => _query = _controller.text),
+                          onChanged: _onTextChanged,
+                          onEditingComplete: _submit,
                           style: theme.textTheme.bodyLarge,
                           decoration: const InputDecoration(
                             hintText: 'Artists, songs, or beatmixes',
@@ -294,29 +372,41 @@ class _SearchScreenState extends State<SearchScreen> {
           // Results, sectioned into songs and playlists with a freshness line
           if (_query.isNotEmpty)
             SliverToBoxAdapter(
+              // keyed so the banner above can come and go without remounting
+              // the builder, a single-subscription stream cannot be listened
+              // to twice
+              key: const ValueKey('search-results'),
               child: StreamBuilder<SearchOutcome>(
-                stream: catalog.findAllByTitle(_query),
+                stream: _searchFor(catalog),
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
                     PrintLog("StreamError: ${snapshot.error.toString()}");
                   }
                   final outcome = snapshot.data;
-                  if (outcome == null || outcome.searching) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 32),
-                      child: Column(
-                        children: [
-                          const Center(child: CircularProgressIndicator()),
-                          if (outcome?.searching ?? false) ...[
-                            const SizedBox(height: 12),
-                            Text('Searching your servers…',
-                                style: theme.textTheme.bodySmall),
+                  final searching = outcome == null || outcome.searching;
+                  final liked = context.watch<LikedProvider>();
+                  final visible = SearchOutcome(
+                    results: searchWithoutDisliked(
+                        outcome?.results ?? const [], liked.isDisliked),
+                    live: outcome?.live ?? false,
+                    cachedAt: outcome?.cachedAt,
+                  );
+                  if (visible.results.isEmpty) {
+                    if (searching) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 32),
+                        child: Column(
+                          children: [
+                            const Center(child: CircularProgressIndicator()),
+                            if (outcome?.searching ?? false) ...[
+                              const SizedBox(height: 12),
+                              Text('Searching your servers…',
+                                  style: theme.textTheme.bodySmall),
+                            ],
                           ],
-                        ],
-                      ),
-                    );
-                  }
-                  if (outcome.results.isEmpty) {
+                        ),
+                      );
+                    }
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 32),
                       child: Center(
@@ -326,7 +416,15 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                     );
                   }
-                  return _results(outcome, context.watch<LikedProvider>());
+                  final results = _results(visible, liked);
+                  if (!searching) return results;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const LinearProgressIndicator(minHeight: 2),
+                      results,
+                    ],
+                  );
                 },
               ),
             )

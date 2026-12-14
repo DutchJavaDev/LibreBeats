@@ -17,6 +17,7 @@ class FakeBeatMixRepository extends BeatMixRepository {
   // canned live search results, filtered by title like the real query
   final List<BeatMix> searchResults = [];
   int searchCount = 0;
+  Completer<void>? searchGate; // when set, live searches wait on it
 
   @override
   Future<List<BeatMix>> fetchMenuFromServer(ServerConnection server) async {
@@ -28,6 +29,7 @@ class FakeBeatMixRepository extends BeatMixRepository {
   @override
   Future<List<BeatMix>> findByTitle(String query) async {
     searchCount++;
+    if (searchGate != null) await searchGate!.future;
     final q = query.toLowerCase();
     return searchResults
         .where((m) => m.title.toLowerCase().contains(q))

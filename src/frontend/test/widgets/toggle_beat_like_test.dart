@@ -6,6 +6,8 @@ import 'package:liberated_beats/data/liked_store.dart';
 import 'package:liberated_beats/data/offline_media_store.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/liked_provider.dart';
+import 'package:liberated_beats/theme/app_theme.dart';
+import 'package:liberated_beats/widgets/beat_tile.dart';
 import 'package:liberated_beats/widgets/widget_builder.dart';
 import 'package:provider/provider.dart';
 import 'package:sembast/sembast_memory.dart';
@@ -13,8 +15,8 @@ import 'package:sembast/sembast_memory.dart';
 import '../fakes.dart';
 
 void main() {
-  testWidgets('unlike from a row heart offers undo, undo re-likes',
-      (tester) async {
+  Future<(Directory, LikedProvider, Beat)> setUpLiked(
+      WidgetTester tester) async {
     final (temp, liked, beat) = (await tester.runAsync(() async {
       final temp = await Directory.systemTemp.createTemp('toggle_like');
       final provider = LikedProvider(
@@ -39,22 +41,58 @@ void main() {
       return (temp, provider, b);
     }))!;
     addTearDown(() => temp.delete(recursive: true));
+    return (temp, liked, beat);
+  }
 
-    await tester.pumpWidget(ChangeNotifierProvider<LikedProvider>.value(
+  Widget host(LikedProvider liked, Beat beat) {
+    return ChangeNotifierProvider<LikedProvider>.value(
       value: liked,
       child: MaterialApp(
+        theme: AppTheme.dark,
         home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () => toggleBeatLike(context, liked, beat),
-              child: const Text('heart'),
+          body: Consumer<LikedProvider>(
+            builder: (context, likedProvider, _) => BeatTile(
+              beat: beat,
+              isActive: false,
+              isPlaying: false,
+              onTap: () {},
+              liked: likedProvider.isLiked(beat.key),
+              onLike: () => toggleBeatLike(context, likedProvider, beat),
+              onDislike: () => dislikeBeat(context, likedProvider, beat),
             ),
           ),
         ),
       ),
-    ));
+    );
+  }
 
-    await tester.tap(find.text('heart'));
+  testWidgets('one-tap unlike from the row heart offers undo, undo re-likes',
+      (tester) async {
+    final (_, liked, beat) = await setUpLiked(tester);
+    await tester.pumpWidget(host(liked, beat));
+
+    await tester.tap(find.byTooltip('Unlike'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Beat 1 removed from Liked Songs'), findsOneWidget);
+    expect(liked.isLiked(beat.key), isFalse);
+    expect(find.byTooltip('Like'), findsOneWidget);
+
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+
+    expect(liked.isLiked(beat.key), isTrue);
+    expect(find.byTooltip('Unlike'), findsOneWidget);
+  });
+
+  testWidgets('unlike from the row actions sheet offers undo, undo re-likes',
+      (tester) async {
+    final (_, liked, beat) = await setUpLiked(tester);
+    await tester.pumpWidget(host(liked, beat));
+
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unlike'));
     await tester.pumpAndSettle();
 
     expect(find.text('Beat 1 removed from Liked Songs'), findsOneWidget);

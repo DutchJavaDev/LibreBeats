@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:liberated_beats/models/beat_models.dart';
 import 'package:liberated_beats/providers/background_audio_provider.dart';
+import 'package:liberated_beats/providers/liked_provider.dart';
 import 'package:liberated_beats/theme/lb_tokens.dart';
-import 'package:liberated_beats/widgets/lb_brand.dart';
+import 'package:liberated_beats/widgets/beat_tile.dart';
 import 'package:liberated_beats/widgets/widget_builder.dart';
 import 'package:provider/provider.dart';
 
@@ -31,6 +32,9 @@ class SearchTile extends StatelessWidget {
   final bool liked;
   final bool downloaded;
 
+  /// 'pending', 'failed' or 'done' from [downloadStateFor], songs only.
+  final String? downloadState;
+
   /// Set when another result shares this title, names the server.
   final String? hostLabel;
 
@@ -40,14 +44,9 @@ class SearchTile extends StatelessWidget {
     this.query = '',
     this.liked = false,
     this.downloaded = false,
+    this.downloadState,
     this.hostLabel,
   });
-
-  String _format(Duration d) {
-    final m = d.inMinutes;
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -62,9 +61,8 @@ class SearchTile extends StatelessWidget {
 
   Widget _beatRow(BuildContext context, Beat beat,
       BackgroundAudioProvider backgroundPlayer) {
-    final theme = Theme.of(context);
-    final tokens = theme.extension<LbTokens>()!;
     final isActive = backgroundPlayer.currentBeat?.key == beat.key;
+    final likedProvider = context.read<LikedProvider>();
 
     // provenance beats the subtitle line; the model already blanks lines
     // that would only repeat the title
@@ -78,8 +76,23 @@ class SearchTile extends StatelessWidget {
     if (hostLabel != null) {
       subtitle = subtitle == null ? hostLabel : '$subtitle · $hostLabel';
     }
+    final duration = formatTrackDuration(beat.duration);
+    subtitle = subtitle == null ? duration : '$subtitle · $duration';
 
-    return ListTile(
+    return BeatTile(
+      beat: beat,
+      isActive: isActive,
+      isPlaying: isActive && backgroundPlayer.isPlaying,
+      query: query,
+      subtitle: subtitle,
+      downloaded: downloaded,
+      downloadState: downloadState,
+      liked: liked,
+      onLike: () => toggleBeatLike(context, likedProvider, beat),
+      onDownload: likedProvider.supportsDownloads
+          ? () => likedProvider.downloadSong(beat)
+          : null,
+      onDislike: () => dislikeBeat(context, likedProvider, beat),
       onTap: () async {
         // a song from a cached playlist plays inside it, skip walks the list
         if (search.inMix != null) {
@@ -99,65 +112,6 @@ class SearchTile extends StatelessWidget {
           ));
         }
       },
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: ClipRRect(
-        borderRadius: BorderRadius.circular(LbRadius.art),
-        child: SizedBox(
-          width: 48,
-          height: 48,
-          child: ColoredBox(
-            color: tokens.artworkPlaceholder,
-            child: createCachedNetworkImage(
-              imageUrl: beat.localArtPath ?? beat.thumbnailUrl,
-              width: 48,
-              height: 48,
-              fit: BoxFit.cover,
-              memCacheWidth: 48,
-            ),
-          ),
-        ),
-      ),
-      title: Text.rich(
-        TextSpan(
-            children:
-                matchSpans(beat.title, query, highlight: tokens.nowPlaying)),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: isActive
-            ? theme.textTheme.titleSmall!.copyWith(fontWeight: FontWeight.w700)
-            : theme.textTheme.titleSmall,
-      ),
-      subtitle: subtitle == null
-          ? null
-          : Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall,
-            ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (isActive) ...[
-            PlayingBarsIndicator(playing: backgroundPlayer.isPlaying),
-            const SizedBox(width: 10),
-          ],
-          if (liked) ...[
-            Icon(Icons.favorite, size: 14, color: tokens.nowPlaying),
-            const SizedBox(width: 6),
-          ],
-          if (downloaded) ...[
-            Icon(Icons.download_done,
-                size: 14, color: theme.colorScheme.onSurfaceVariant),
-            const SizedBox(width: 6),
-          ],
-          Text(
-            _format(beat.duration),
-            // same role as BeatTile's duration so row types match
-            style: theme.textTheme.bodySmall,
-          ),
-        ],
-      ),
     );
   }
 
@@ -165,7 +119,7 @@ class SearchTile extends StatelessWidget {
     final theme = Theme.of(context);
     final tokens = theme.extension<LbTokens>()!;
     return ListTile(
-      onTap: () => showBeatMixDialog(context, beatMix),
+      onTap: () => openBeatMix(context, beatMix),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: ClipRRect(
         borderRadius: BorderRadius.circular(LbRadius.art),
